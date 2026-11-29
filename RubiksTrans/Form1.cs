@@ -238,14 +238,19 @@ public partial class Form1 : Form
         editors.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34));
         editors.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
 
+        // Both cube cards share the same action set in the same order:
+        // Webcam scan · Scramble · Copy other · Reset.
         var startCard = CreateEditorCard("Start configuration", _startEditor);
-        var useTarget = CreateHeaderButton("Copy target", CopyTargetToStart);
-        startCard.AddActions(useTarget, CreateHeaderButton("Reset", () => _startEditor.SetSolved()));
+        startCard.AddActions(
+            CreateCubeAction("Scramble", () => RandomizeStart()),
+            CreateCubeAction("Copy target", CopyTargetToStart),
+            CreateCubeAction("Reset", () => _startEditor.SetSolved()));
 
         var targetCard = CreateEditorCard("Target configuration", _targetEditor);
         targetCard.AddActions(
-            CreateHeaderButton("Scramble", () => RandomizeStart(_targetEditor, "Target scramble")),
-            CreateHeaderButton("Reset", () => _targetEditor.SetSolved()));
+            CreateCubeAction("Scramble", () => RandomizeStart(_targetEditor, "Target scramble")),
+            CreateCubeAction("Copy start", CopyStartToTarget),
+            CreateCubeAction("Reset", () => _targetEditor.SetSolved()));
 
         editors.Controls.Add(startCard, 0, 0);
         editors.Controls.Add(new FlowArrow { Dock = DockStyle.Fill }, 1, 0);
@@ -259,17 +264,23 @@ public partial class Form1 : Form
         editor.Dock = DockStyle.Fill;
         card.Body.Controls.Add(editor);
 
-        var scan = CreateHeaderButton("Webcam scan…", () =>
+        var scan = CreateCubeAction("Webcam scan…", () =>
         {
             using var wizard = new WebcamScanForm(title, editor.Dimension);
             if (wizard.ShowDialog(this) == DialogResult.OK)
                 editor.SetStickerState(wizard.Result, editor.Dimension);
         });
-        scan.Kind = ButtonKind.Secondary;
         scan.Enabled = _solveButton.Enabled;
         _solveButton.EnabledChanged += (_, _) => scan.Enabled = _solveButton.Enabled;
         card.AddActions(scan);
         return card;
+    }
+
+    private static FlatButton CreateCubeAction(string text, Action click)
+    {
+        var button = CreateHeaderButton(text, click);
+        button.Kind = ButtonKind.Secondary;
+        return button;
     }
 
     private static FlatButton CreateHeaderButton(string text, Action click)
@@ -324,9 +335,7 @@ public partial class Form1 : Form
         _scrambleLengthBox.Minimum = 1;
         _scrambleLengthBox.Maximum = 20;
         _scrambleLengthBox.Value = 6;
-        var scrambleButton = new FlatButton { Text = "Scramble", Width = 104, Margin = new Padding(8, 0, 0, 0) };
-        scrambleButton.Click += (_, _) => RandomizeStart();
-        _toolbarFlow.Controls.Add(Field("Scramble moves", out _, _scrambleLengthBox, scrambleButton));
+        _toolbarFlow.Controls.Add(Field("Scramble moves", out _, _scrambleLengthBox));
         _toolbarFlow.Controls.Add(CreateDivider());
 
         _maxDepthBox.Minimum = 0;
@@ -857,6 +866,11 @@ public partial class Form1 : Form
     private void CopyTargetToStart()
     {
         _startEditor.SetStickerState(_targetEditor.StickerState, _targetEditor.Dimension);
+    }
+
+    private void CopyStartToTarget()
+    {
+        _targetEditor.SetStickerState(_startEditor.StickerState, _startEditor.Dimension);
     }
 
     private void ShowResult(SolverResult result)
