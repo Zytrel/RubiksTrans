@@ -810,3 +810,12 @@ internal sealed class FlowArrow : Control
         graphics.DrawLines(pen, [new PointF(cx + arm * 0.1f, cy - arm * 0.8f), new PointF(cx + arm, cy), new PointF(cx + arm * 0.1f, cy + arm * 0.8f)]);
     }
 }
+
+/// <summary>Label that repaints without flicker when its text changes frequently.</summary>
+internal sealed class BufferedLabel : Label
+{
+    public BufferedLabel()
+    {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+    }
+}

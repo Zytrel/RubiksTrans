@@ -12,7 +12,7 @@ internal sealed class WebcamScanForm : Form
     private readonly FlatButton _connect = new() { Text = "Restart camera", AutoSize = true };
     private readonly ComboBox _step = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160 };
     private readonly CheckBox _mirroredInput = new() { Text = "Camera feed already mirrored", AutoSize = true };
-    private readonly Label _status = new() { AutoSize = true };
+    private readonly BufferedLabel _status = new() { AutoSize = true };
     private readonly ScanTurnGuide _preview;
     private readonly Cube3DView _scannedCube = new() { Width = 180, Height = 160, IsEditable = false };
     private readonly FlatButton _capture = new() { Text = "Capture face", AutoSize = true, Enabled = false, Kind = ButtonKind.Primary };
@@ -248,10 +248,10 @@ internal sealed class WebcamScanForm : Form
                 int next = (_step.SelectedIndex + offset) % Steps.Length;
                 if (_faces[(int)Steps[next].Face] is not null) continue;
                 _step.SelectedIndex = next;
-                _status.Text = $"Show the {Steps[next].Name} face.";
+                SetStatus($"Show the {Steps[next].Name} face.");
                 return;
             }
-            _status.Text = "All six faces captured. Review the scan and choose Apply configuration.";
+            SetStatus("All six faces captured. Review the scan and choose Apply configuration.");
         }
         RefreshReview();
     }
@@ -261,8 +261,8 @@ internal sealed class WebcamScanForm : Form
         if (!_auto.Checked || _live is null || _palette.Visible) return _lockedMask;
         if (_faces[FaceIndex] is not null)
         {
-            _status.Text = _apply.Enabled ? "All six faces captured. Review the scan and choose Apply configuration." :
-                "Face already captured. Select a missing face to continue.";
+            SetStatus(_apply.Enabled ? "All six faces captured. Review the scan and choose Apply configuration." :
+                "Face already captured. Select a missing face to continue.");
             return _lockedMask;
         }
 
@@ -270,7 +270,7 @@ internal sealed class WebcamScanForm : Form
         else if (now - _lastAligned > 375) _recent.Clear();
         if (!aligned)
         {
-            _status.Text = "Align the face with the grid and check the lighting.";
+            SetStatus("Align the face with the grid and check the lighting.");
             return _lockedMask;
         }
         _lastAligned = now;
@@ -279,13 +279,13 @@ internal sealed class WebcamScanForm : Form
             _faces.Any(face => face is not null && face[4] == _live[4]))
         {
             ResetRecognition();
-            _status.Text = "Previously captured center detected.";
+            SetStatus("Previously captured center detected.");
             return _lockedMask;
         }
         if (_live.AsSpan().SequenceEqual(_lastCapture))
         {
             ResetRecognition();
-            _status.Text = "Show the next face. For an identical pattern, use Capture face.";
+            SetStatus("Show the next face. For an identical pattern, use Capture face.");
             return _lockedMask;
         }
 
@@ -302,7 +302,7 @@ internal sealed class WebcamScanForm : Form
         if (centerChanged || conflicts >= 3)
         {
             if (++_conflictingFrames >= 2) ResetRecognition();
-            _status.Text = "Face moved. Hold it steady.";
+            SetStatus("Face moved. Hold it steady.");
             return _lockedMask;
         }
         _conflictingFrames = 0;
@@ -338,14 +338,14 @@ internal sealed class WebcamScanForm : Form
             if (_lockedColors.AsSpan().SequenceEqual(_lastCapture))
             {
                 ResetRecognition();
-                _status.Text = "Show the next face. For an identical pattern, use Capture face.";
+                SetStatus("Show the next face. For an identical pattern, use Capture face.");
                 return 0;
             }
             CaptureFace();
         }
         else
-            _status.Text = confirmed == 0 ? "Hold the face steady…" :
-                $"Locked {confirmed} of {_live.Length} stickers.";
+            SetStatus(confirmed == 0 ? "Hold the face steady…" :
+                $"Locked {confirmed} of {_live.Length} stickers.");
         return mask;
     }
     private void ApplyScan()
@@ -375,7 +375,7 @@ internal sealed class WebcamScanForm : Form
         _connecting = true;
         _devices.Enabled = _connect.Enabled = false;
         StopPreview();
-        _status.Text = "Opening camera…";
+        SetStatus("Opening camera…");
         WebcamFrames? pending = null;
         try
         {
@@ -400,14 +400,14 @@ internal sealed class WebcamScanForm : Form
                 _settings.Save();
             }
             _lastFrame = Environment.TickCount64;
-            _status.Text = "Waiting for a camera frame…";
+            SetStatus("Waiting for a camera frame…");
             _timer.Start();
         }
         catch (Exception ex)
         {
-            if (!IsDisposed) _status.Text = ex is UnauthorizedAccessException
+            if (!IsDisposed) SetStatus(ex is UnauthorizedAccessException
                 ? "Camera access denied. Allow desktop apps in Windows camera privacy settings, then restart the camera."
-                : $"Camera unavailable. {ex.Message}";
+                : $"Camera unavailable. {ex.Message}");
         }
         finally
         {
@@ -417,7 +417,38 @@ internal sealed class WebcamScanForm : Form
         }
     }
 
+    // Status changes made while processing one camera frame are collected and applied once,
+    // so the label does not flip between "Live preview" and a hint on every frame.
+    private bool _inFrame;
+    private string? _frameStatus;
+
+    private void SetStatus(string text)
+    {
+        if (_inFrame)
+        {
+            _frameStatus = text;
+            return;
+        }
+
+        if (_status.Text != text) _status.Text = text;
+    }
+
     private void UpdatePreview()
+    {
+        _inFrame = true;
+        _frameStatus = null;
+        try
+        {
+            ProcessFrame();
+        }
+        finally
+        {
+            _inFrame = false;
+            if (_frameStatus is not null && !IsDisposed) SetStatus(_frameStatus);
+        }
+    }
+
+    private void ProcessFrame()
     {
         try
         {
@@ -428,7 +459,7 @@ internal sealed class WebcamScanForm : Form
                 {
                     _live = null;
                     _capture.Enabled = false;
-                    _status.Text = "No fresh camera frame. Check the camera connection or restart the camera.";
+                    SetStatus("No fresh camera frame. Check the camera connection or restart the camera.");
                 }
                 return;
             }
@@ -439,14 +470,14 @@ internal sealed class WebcamScanForm : Form
             _live = ScanGrid.ReadAndDraw(frame, _dimension, out var aligned, _mirroredInput.Checked, out var confidentMask);
             _preview.Invalidate();
             _capture.Enabled = true;
-            _status.Text = "Live preview";
+            SetStatus("Live preview");
             int locked = CheckAutoCapture(aligned, confidentMask, _lastFrame);
             if (locked != 0) ScanGrid.DrawLocked(frame, _dimension, locked, _mirroredInput.Checked);
         }
         catch (Exception ex)
         {
             StopPreview();
-            _status.Text = $"Camera interrupted. {ex.Message}";
+            SetStatus($"Camera interrupted. {ex.Message}");
         }
     }
 
