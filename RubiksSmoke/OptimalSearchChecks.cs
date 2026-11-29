@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using RubiksTrans;
 
 static class OptimalSearchChecks
@@ -31,6 +32,40 @@ static class OptimalSearchChecks
             for (var i = 0; i < count; i++) state = state.Apply(CubeMove.All[random.Next(18)]);
             return state;
         }
+
+        // Exact-search coordinates (corner permutation/orientation, two 6-edge patterns with
+        // orientation, phase 1 coordinates) must follow sticker moves exactly.
+        var extra = new Random(7341);
+        CubeState WalkExtra(CubeState state, int count)
+        {
+            for (var i = 0; i < count; i++) state = state.Apply(CubeMove.All[extra.Next(18)]);
+            return state;
+        }
+        var walked = CubeState.Solved;
+        for (var sample = 0; sample < 300; sample++)
+        {
+            walked = WalkExtra(walked, 1);
+            for (var m = 0; m < 18; m++)
+                Check(TwoPhaseReductionSolver.ExactChildCoordinatesForTest(walked, m)
+                        .SequenceEqual(TwoPhaseReductionSolver.ExactCoordinatesForTest(walked.Apply(CubeMove.All[m]))),
+                    "Exact-search coordinate transition differs from sticker moves.");
+        }
+        Console.WriteLine("PASS 5,400 exact-search coordinate transitions against sticker moves");
+
+        // Admissibility: the combined heuristic never exceeds the true (BFS) distance.
+        var exactMatches = 0;
+        for (var sample = 0; sample < 300; sample++)
+        {
+            var state = WalkExtra(CubeState.Solved, 1 + sample % 7);
+            var distance = bfs.Solve(state, CubeState.Solved, 7, null, null, CancellationToken.None);
+            Check(distance.Found, "BFS reference failed.");
+            var heuristic = TwoPhaseReductionSolver.ExactHeuristicForTest(state);
+            Check(heuristic <= distance.Moves.Count,
+                $"Inadmissible heuristic: h={heuristic} > distance {distance.Moves.Count}.");
+            if (heuristic == distance.Moves.Count) exactMatches++;
+        }
+        Console.WriteLine($"PASS heuristic admissible on 300 random states of depth <= 7 (h exact on {exactMatches})");
+        CheckExactCache();
         for (var sample = 0; sample < 30; sample++)
         {
             var target = sample % 2 == 0 ? CubeState.Solved : Walk(CubeState.Solved, 8);
@@ -67,6 +102,47 @@ static class OptimalSearchChecks
         Check(GC.GetAllocatedBytesForCurrentThread() - allocated < 2_000_000,
             "Warm exact search allocates an unbounded frontier or rebuilds tables.");
         Console.WriteLine($"PASS rotated exact solution, active cancellation ({timer.Elapsed.TotalSeconds:F3}s), and bounded warm allocations");
+    }
+
+    /// <summary>The disk cache round-trips the in-memory tables and rejects corrupt or truncated files.</summary>
+    private static void CheckExactCache()
+    {
+        const string file = "exact-pruning-v2.bin", tag = "RubiksTrans.ExactPruning";
+        var tables = typeof(TwoPhaseReductionSolver).GetField("_exactTables", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        byte[] Table(string name) => (byte[])tables.GetType().GetProperty(name)!.GetValue(tables)!;
+        var expected = new[] { Table("Corners"), Table("FirstEdges"), Table("LastEdges") };
+        var lengths = expected.Select(array => array.Length).ToArray();
+        var loaded = TableCache.TryLoad(file, tag, 2, lengths);
+        Check(loaded is not null && loaded.Zip(expected).All(pair => pair.First.AsSpan().SequenceEqual(pair.Second)),
+            "Exact table disk cache does not round-trip.");
+
+        var original = Environment.GetEnvironmentVariable(SolverTables.CacheDirectoryVariable);
+        var source = Path.Combine(SolverTables.CacheDirectory, file);
+        var directory = Path.Combine(Path.GetTempPath(), $"RubiksTrans-cache-check-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            Environment.SetEnvironmentVariable(SolverTables.CacheDirectoryVariable, directory);
+            var copy = Path.Combine(directory, file);
+            File.Copy(source, copy);
+            using (var stream = new FileStream(copy, FileMode.Open, FileAccess.ReadWrite))
+            {
+                stream.Position = stream.Length / 2;
+                var value = stream.ReadByte();
+                stream.Position--;
+                stream.WriteByte((byte)(value ^ 0x10));
+            }
+            Check(TableCache.TryLoad(file, tag, 2, lengths) is null, "Corrupt exact cache was accepted.");
+            using (var stream = new FileStream(copy, FileMode.Open, FileAccess.ReadWrite)) stream.SetLength(stream.Length - 7);
+            Check(TableCache.TryLoad(file, tag, 2, lengths) is null, "Truncated exact cache was accepted.");
+            Check(TableCache.TryLoad(file, tag, 1, lengths) is null, "Exact cache with another version was accepted.");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(SolverTables.CacheDirectoryVariable, original);
+            Directory.Delete(directory, true);
+        }
+        Console.WriteLine("PASS exact table disk cache round-trip; corrupt, truncated and stale files rejected");
     }
 
     private static void Verify(CubeState start, CubeState target, SolverResult result, int limit)

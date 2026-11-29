@@ -46,10 +46,9 @@ public sealed class SolvePipeline
         }
 
         // Longest solution still worth finding: one move shorter than the best shown, within maxDepth.
-        int Limit()
-        {
-            lock (gate) return best is null ? maxDepth : Math.Min(maxDepth, best.Moves.Count - 1);
-        }
+        // Read lock-free by every exact search worker, so kept as a plain volatile length.
+        var bestLength = best?.Moves.Count ?? int.MaxValue;
+        int Limit() => Math.Min(maxDepth, Volatile.Read(ref bestLength) - 1);
 
         void Improved(SolverResult result)
         {
@@ -57,6 +56,7 @@ public sealed class SolvePipeline
             {
                 if (closed || (best is not null && result.Moves.Count >= best.Moves.Count)) return;
                 best = result;
+                Volatile.Write(ref bestLength, result.Moves.Count);
                 Log?.Invoke($"Anytime two-phase: improved solution with {result.Moves.Count} move(s).");
                 ShowResult?.Invoke(result with { Message = $"Improved two-phase solution: {result.Moves.Count} move(s). Optimal search continues." });
             }

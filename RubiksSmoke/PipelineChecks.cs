@@ -59,7 +59,7 @@ static class PipelineChecks
                 Check(result.Moves.Count < previous, "Pipeline showed a result that is not strictly shorter.");
                 previous = result.Moves.Count;
             }
-            Check(previous == outcome.Best.Moves.Count, "Pipeline did not show its best result last.");
+            Check(previous == outcome.Best!.Moves.Count, "Pipeline did not show its best result last.");
         }
         Console.WriteLine("PASS 12 pipeline runs: strictly improving valid results and BFS-verified optimum");
     }
