@@ -9,20 +9,21 @@ internal sealed class WebcamScanForm : Form
     private readonly int _dimension;
     private readonly char[]?[] _faces = new char[6][];
     private readonly ComboBox _devices = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 250 };
-    private readonly Button _connect = new() { Text = "Restart camera", AutoSize = true };
+    private readonly FlatButton _connect = new() { Text = "Restart camera", AutoSize = true };
     private readonly ComboBox _step = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160 };
     private readonly CheckBox _mirroredInput = new() { Text = "Camera feed already mirrored", AutoSize = true };
     private readonly Label _status = new() { AutoSize = true };
     private readonly ScanTurnGuide _preview;
     private readonly Cube3DView _scannedCube = new() { Width = 180, Height = 160, IsEditable = false };
     private readonly FlatButton _capture = new() { Text = "Capture face", AutoSize = true, Enabled = false, Kind = ButtonKind.Primary };
-    private readonly Button _next = new() { Text = "Next face", AutoSize = true };
+    private readonly FlatButton _next = new() { Text = "Next face", AutoSize = true };
     private readonly CheckBox _auto = new() { Text = "Auto-capture", AutoSize = true };
     private readonly FlatButton _apply = new() { Text = "Apply configuration", AutoSize = true, Kind = ButtonKind.Primary };
     private readonly Button[] _stickers;
     private readonly Label _capturedFaceLabel = new() { AutoSize = true };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 125 };
     private readonly ContextMenuStrip _palette = new();
+    private readonly AppSettings _settings = AppSettings.Load();
     private WebcamFrames? _camera;
     private char[]? _live;
     private long _lastFrame;
@@ -52,8 +53,8 @@ internal sealed class WebcamScanForm : Form
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(960, 680);
         MinimumSize = new Size(770, 550);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(12) };
-        for (int row = 0; row < 4; row++)
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(12) };
+        for (int row = 0; row < 3; row++)
             layout.RowStyles.Add(row switch { 1 => new RowStyle(SizeType.Percent, 100), _ => new RowStyle(SizeType.AutoSize) });
         var cameraBar = Bar(_devices, _connect, _mirroredInput, _step);
         layout.Controls.Add(cameraBar, 0, 0);
@@ -88,9 +89,25 @@ internal sealed class WebcamScanForm : Form
         review.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(185, 0), Text = "Click a sticker to correct its color. Select any face above to review or recapture it." });
         body.Controls.Add(review, 1, 0);
         layout.Controls.Add(body, 0, 1);
-        layout.Controls.Add(_status, 0, 2);
-        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
-        layout.Controls.Add(Bar(_auto, _capture, _next, _apply, cancel), 0, 3);
+        var cancel = new FlatButton { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
+        // Status text on the left, capture controls on the right, all vertically centered on one line.
+        var footer = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 8, 0, 0) };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _status.AutoSize = false;
+        _status.Dock = DockStyle.Fill;
+        _status.TextAlign = ContentAlignment.MiddleLeft;
+        _status.AutoEllipsis = true;
+        _status.Margin = new Padding(4, 0, 12, 0);
+        var actions = Bar(_auto, _capture, _next, _apply, cancel);
+        actions.Dock = DockStyle.None;
+        actions.Anchor = AnchorStyles.Right;
+        actions.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        actions.WrapContents = false;
+        _auto.Margin = new Padding(0, 0, 12, 0);
+        footer.Controls.Add(_status, 0, 0);
+        footer.Controls.Add(actions, 1, 0);
+        layout.Controls.Add(footer, 0, 2);
         Controls.Add(layout);
         Theme.ApplyTo(this);
         _palette.BackColor = Theme.SurfaceAlt;
@@ -166,6 +183,12 @@ internal sealed class WebcamScanForm : Form
     private static FlowLayoutPanel Bar(params Control[] controls)
     {
         var bar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        foreach (var control in controls)
+        {
+            // Without a top/bottom anchor, FlowLayoutPanel centers each control vertically in its row.
+            control.Anchor = AnchorStyles.Left;
+        }
+
         bar.Controls.AddRange(controls);
         return bar;
     }
@@ -356,7 +379,7 @@ internal sealed class WebcamScanForm : Form
         WebcamFrames? pending = null;
         try
         {
-            var previous = (_devices.SelectedItem as MediaFrameSourceGroup)?.Id;
+            var previous = (_devices.SelectedItem as MediaFrameSourceGroup)?.Id ?? _settings.LastCameraId;
             var groups = await MediaFrameSourceGroup.FindAllAsync();
             if (IsDisposed) return;
             var cameras = groups.Where(g => g.SourceInfos.Any(s => s.SourceKind == MediaFrameSourceKind.Color)).ToArray();
@@ -371,6 +394,11 @@ internal sealed class WebcamScanForm : Form
             if (IsDisposed) return;
             _camera = pending;
             pending = null;
+            if (_settings.LastCameraId != selected.Id)
+            {
+                _settings.LastCameraId = selected.Id;
+                _settings.Save();
+            }
             _lastFrame = Environment.TickCount64;
             _status.Text = "Waiting for a camera frame…";
             _timer.Start();
