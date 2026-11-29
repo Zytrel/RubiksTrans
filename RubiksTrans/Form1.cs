@@ -243,7 +243,9 @@ public partial class Form1 : Form
         startCard.AddActions(useTarget, CreateHeaderButton("Reset", () => _startEditor.SetSolved()));
 
         var targetCard = CreateEditorCard("Target configuration", _targetEditor);
-        targetCard.AddActions(CreateHeaderButton("Reset", () => _targetEditor.SetSolved()));
+        targetCard.AddActions(
+            CreateHeaderButton("Scramble", () => RandomizeStart(_targetEditor, "Target scramble")),
+            CreateHeaderButton("Reset", () => _targetEditor.SetSolved()));
 
         editors.Controls.Add(startCard, 0, 0);
         editors.Controls.Add(new FlowArrow { Dock = DockStyle.Fill }, 1, 0);
@@ -516,7 +518,7 @@ public partial class Form1 : Form
         }
     }
 
-    private void RandomizeStart()
+    private void RandomizeStart(CubeEditor? editor = null, string label = "Scramble")
     {
         if (CurrentCubeSize != 3)
         {
@@ -551,9 +553,9 @@ public partial class Form1 : Form
             state = state.Apply(move);
         }
 
-        _startEditor.SetState(state);
-        _solutionBox.AppendText($"{Environment.NewLine}Scramble:{Environment.NewLine}{string.Join(' ', moves)}{Environment.NewLine}");
-        AppendLog($"Scramble set: {string.Join(' ', moves)}");
+        (editor ?? _startEditor).SetState(state);
+        _solutionBox.AppendText($"{Environment.NewLine}{label}:{Environment.NewLine}{string.Join(' ', moves)}{Environment.NewLine}");
+        AppendLog($"{label} set: {string.Join(' ', moves)}");
     }
 
     private Control CreateSolutionPanel()
