@@ -3,6 +3,7 @@ using System.Reflection;
 using RubiksTrans;
 
 if (args.Contains("--benchmark")) { SolverBenchmarks.Run(); return; }
+if (args.Contains("--cube4")) { Cube4Checks.Run(args); return; }
 
 if (args.Contains("--centers-only"))
 {
