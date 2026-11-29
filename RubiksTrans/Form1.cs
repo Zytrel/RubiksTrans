@@ -238,15 +238,17 @@ public partial class Form1 : Form
         editors.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34));
         editors.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
 
-        // Both cube cards share the same action set in the same order: Webcam scan · Copy other · Reset.
-        // The scramble buttons for both cubes live in the controls bar below.
+        // Both cube cards share the same action set in the same order:
+        // Webcam scan · Scramble · Copy other · Reset. The scramble length stepper stays in the controls bar.
         var startCard = CreateEditorCard("Start configuration", _startEditor);
         startCard.AddActions(
+            CreateCubeAction("Scramble", () => RandomizeStart()),
             CreateCubeAction("Copy target", CopyTargetToStart),
             CreateCubeAction("Reset", () => _startEditor.SetSolved()));
 
         var targetCard = CreateEditorCard("Target configuration", _targetEditor);
         targetCard.AddActions(
+            CreateCubeAction("Scramble", () => RandomizeStart(_targetEditor, "Target scramble")),
             CreateCubeAction("Copy start", CopyStartToTarget),
             CreateCubeAction("Reset", () => _targetEditor.SetSolved()));
 
@@ -332,10 +334,8 @@ public partial class Form1 : Form
 
         _scrambleLengthBox.Minimum = 1;
         _scrambleLengthBox.Maximum = 20;
-        _scrambleLengthBox.Value = 6;
-        var scrambleStart = new FlatButton { Text = "Scramble start", AutoSize = true, Margin = new Padding(8, 0, 0, 0) };
-        scrambleStart.Click += (_, _) => RandomizeStart();
-        _toolbarFlow.Controls.Add(Field("Scramble moves", out _, _scrambleLengthBox, scrambleStart));
+        _scrambleLengthBox.Value = 10;
+        _toolbarFlow.Controls.Add(Field("Scramble moves", out _, _scrambleLengthBox));
         _toolbarFlow.Controls.Add(CreateDivider());
 
         _maxDepthBox.Minimum = 0;
@@ -368,10 +368,6 @@ public partial class Form1 : Form
             Margin = new Padding(12, 0, 0, 6),
             BackColor = Theme.Surface
         };
-        // Sits under the target cube, mirroring "Scramble start" under the start cube.
-        var scrambleTarget = new FlatButton { Text = "Scramble target", AutoSize = true, Height = 42, Margin = new Padding(0, 0, 24, 0) };
-        scrambleTarget.Click += (_, _) => RandomizeStart(_targetEditor, "Target scramble");
-        _toolbarActions.Controls.Add(scrambleTarget);
         _toolbarActions.Controls.Add(_cancelButton);
         _toolbarActions.Controls.Add(_solveButton);
 
