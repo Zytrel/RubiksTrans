@@ -108,6 +108,23 @@ internal static class Theme
         form.HandleCreated += (_, _) => Apply();
     }
 
+    /// <summary>Opts the process into dark common controls (scroll bars, menus) on Windows 10 1903+.</summary>
+    public static void EnableDarkMode()
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 18362)) return;
+        try
+        {
+            SetPreferredAppMode(2); // ForceDark
+            FlushMenuThemes();
+        }
+        catch (DllNotFoundException)
+        {
+        }
+        catch (EntryPointNotFoundException)
+        {
+        }
+    }
+
     public static void UseDarkScrollBars(Control control)
     {
         void Apply()
@@ -190,6 +207,12 @@ internal static class Theme
         public override Color SeparatorDark => Border;
         public override Color SeparatorLight => Border;
     }
+
+    [DllImport("uxtheme.dll", EntryPoint = "#135")]
+    private static extern int SetPreferredAppMode(int mode);
+
+    [DllImport("uxtheme.dll", EntryPoint = "#136")]
+    private static extern void FlushMenuThemes();
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);

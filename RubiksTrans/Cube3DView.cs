@@ -445,10 +445,13 @@ public sealed class Cube3DView : Control
 
     private PointF Project(Vec3 point)
     {
-        var scale = Math.Min(Width, Height) * 0.23f * _zoom;
+        // Keep the cube clear of the hint line drawn along the bottom of the viewport.
+        var hintBand = Font.Height + LogicalToDeviceUnits(18);
+        var height = Math.Max(1, Height - hintBand);
+        var scale = Math.Min(Width, height) * 0.215f * _zoom;
         return new PointF(
             (Width / 2f) + (point.X * scale),
-            (Height / 2f) - (point.Y * scale));
+            (height / 2f) + LogicalToDeviceUnits(4) - (point.Y * scale));
     }
 
     private static Color ApplyBrightness(Color color, float brightness)

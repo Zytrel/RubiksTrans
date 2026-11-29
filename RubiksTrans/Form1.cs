@@ -91,7 +91,7 @@ public partial class Form1 : Form
         _root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         _root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _root.RowStyles.Add(new RowStyle(SizeType.Percent, 56));
-        _root.RowStyles.Add(new RowStyle(SizeType.Absolute, 96));
+        _root.RowStyles.Add(new RowStyle(SizeType.Absolute, 112));
         _root.RowStyles.Add(new RowStyle(SizeType.Percent, 44));
         _root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
         Controls.Add(_root);
@@ -247,6 +247,7 @@ public partial class Form1 : Form
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
         _toolbarFlow = new FlowLayoutPanel
         {
@@ -302,7 +303,7 @@ public partial class Form1 : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = false,
             Anchor = AnchorStyles.Right | AnchorStyles.Bottom,
-            Margin = new Padding(12, 0, 0, 4),
+            Margin = new Padding(12, 0, 0, 6),
             BackColor = Theme.Surface
         };
         _toolbarActions.Controls.Add(_cancelButton);
@@ -312,6 +313,7 @@ public partial class Form1 : Form
         layout.Controls.Add(_toolbarActions, 1, 0);
         _toolbarCard.Body.Controls.Add(layout);
         _toolbarCard.SizeChanged += (_, _) => UpdateToolbarHeight();
+        Shown += (_, _) => UpdateToolbarHeight();
         return _toolbarCard;
     }
 
@@ -363,7 +365,7 @@ public partial class Form1 : Form
                         _toolbarActions.PreferredSize.Width - _toolbarActions.Margin.Horizontal;
         if (available <= 0) return;
 
-        var flowHeight = _toolbarFlow.GetPreferredSize(new Size(available, 0)).Height;
+        var flowHeight = _toolbarFlow.Controls.Count == 0 ? 0 : _toolbarFlow.GetPreferredSize(new Size(available, 0)).Height;
         var height = Math.Max(flowHeight, _toolbarActions.PreferredSize.Height + _toolbarActions.Margin.Vertical) +
                      _toolbarCard.Padding.Vertical + _toolbarCard.Margin.Vertical;
         var style = _root.RowStyles[ToolbarRow];
@@ -494,6 +496,8 @@ public partial class Form1 : Form
         card.AddActions(CreateHeaderButton("Clear", () => _logBox.Clear()));
         var well = new Well();
         ConfigureReadOnlyText(_logBox, Theme.Mono, Theme.TextMuted);
+        _logBox.WordWrap = false;
+        _logBox.ScrollBars = ScrollBars.Both;
         well.Controls.Add(_logBox);
         card.Body.Controls.Add(well);
         return card;
@@ -859,7 +863,7 @@ public partial class Form1 : Form
         }
 
         _statusBar.Text =
-            $"{progress.Message}    ·    {progress.Elapsed.TotalSeconds:N1}s    ·    Depth S/T {progress.ForwardDepth}/{progress.BackwardDepth}    ·    " +
+            $"{progress.Message.TrimEnd('.', ' ')}    ·    {progress.Elapsed.TotalSeconds:N1}s    ·    Depth S/T {progress.ForwardDepth}/{progress.BackwardDepth}    ·    " +
             $"Visited {progress.ForwardVisited + progress.BackwardVisited:N0}    ·    Frontier {progress.CurrentFrontier:N0}";
     }
 
