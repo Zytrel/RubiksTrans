@@ -70,11 +70,62 @@ public partial class Form1 : Form
 
     protected override void OnLoad(EventArgs e)
     {
-        var work = Screen.FromControl(this).WorkingArea.Size;
-        var preferred = new Size(LogicalToDeviceUnits(1340), LogicalToDeviceUnits(900));
-        Size = new Size(Math.Min(preferred.Width, work.Width), Math.Min(preferred.Height, work.Height));
+        if (!RestoreWindowPlacement())
+        {
+            var work = Screen.FromControl(this).WorkingArea.Size;
+            var preferred = new Size(LogicalToDeviceUnits(1340), LogicalToDeviceUnits(900));
+            Size = new Size(Math.Min(preferred.Width, work.Width), Math.Min(preferred.Height, work.Height));
+        }
+
         base.OnLoad(e);
         UpdateToolbarHeight();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        SaveWindowPlacement();
+        base.OnFormClosing(e);
+    }
+
+    /// <summary>Restores the last window bounds if their title bar is still visible on a connected screen.</summary>
+    private bool RestoreWindowPlacement()
+    {
+        var settings = AppSettings.Load();
+        if (settings.MainWindowBounds is not [var x, var y, var width, var height] || width <= 0 || height <= 0)
+        {
+            return false;
+        }
+
+        var bounds = new Rectangle(x, y, Math.Max(width, MinimumSize.Width), Math.Max(height, MinimumSize.Height));
+        var titleBar = new Rectangle(bounds.X, bounds.Y, bounds.Width, LogicalToDeviceUnits(32));
+        var visible = Screen.AllScreens.Any(screen =>
+        {
+            var overlap = Rectangle.Intersect(screen.WorkingArea, titleBar);
+            return overlap.Width >= LogicalToDeviceUnits(120) && overlap.Height > 0;
+        });
+        if (!visible)
+        {
+            return false;
+        }
+
+        StartPosition = FormStartPosition.Manual;
+        Bounds = bounds;
+        if (settings.MainWindowMaximized)
+        {
+            WindowState = FormWindowState.Maximized;
+        }
+
+        return true;
+    }
+
+    private void SaveWindowPlacement()
+    {
+        // Reload first so values written elsewhere (e.g. the last camera) are kept.
+        var settings = AppSettings.Load();
+        var bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        settings.MainWindowBounds = [bounds.X, bounds.Y, bounds.Width, bounds.Height];
+        settings.MainWindowMaximized = WindowState == FormWindowState.Maximized;
+        settings.Save();
     }
 
     private void BuildUi()
