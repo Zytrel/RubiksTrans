@@ -12,6 +12,7 @@ public sealed class CubeEditor : UserControl
     public CubeEditor()
     {
         DoubleBuffered = true;
+        BackColor = Theme.Surface;
         Width = 360;
         Height = 270;
         _cubeView.Dock = DockStyle.Fill;
