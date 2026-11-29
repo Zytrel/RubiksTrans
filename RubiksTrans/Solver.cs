@@ -640,11 +640,7 @@ public sealed partial class TwoPhaseReductionSolver
         }
     }
 
-    private static string Phase1CachePath()
-    {
-        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(root, "RubiksTrans", "phase1-pruning-v2.bin");
-    }
+    private static string Phase1CachePath() => Path.Combine(SolverTables.CacheDirectory, "phase1-pruning-v2.bin");
 
     private static int CornerOrientationCoordinate(CubeState state)
     {

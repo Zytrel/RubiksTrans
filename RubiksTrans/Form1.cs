@@ -2,7 +2,6 @@ namespace RubiksTrans;
 
 public partial class Form1 : Form
 {
-    private const int ExactPrecheckDepth = 7;
     private const int ToolbarRow = 2;
     private readonly CubeEditor _startEditor = new();
     private readonly CubeEditor _targetEditor = new();
@@ -709,72 +708,21 @@ public partial class Form1 : Form
         AppendLog("Search started. Fast table-based two-phase pipeline runs first; exact optimal search follows.");
 
         var progress = new Progress<SolverProgress>(UpdateStats);
-        var twoPhaseSolver = new TwoPhaseReductionSolver();
-        var quickSolver = new QuickBeamCubeSolver();
-        var optimalSolver = new OptimalCubeSolver();
         var start = _startEditor.State;
         var target = _targetEditor.State;
         var maxDepth = _maxDepthBox.Value;
         var quickMaxMoves = _quickMaxMovesBox.Value;
+        var pipeline = new SolvePipeline
+        {
+            ShowResult = result => RunOnUi(() => ShowResult(result)),
+            Note = note => RunOnUi(() => _solutionBox.AppendText($"{Environment.NewLine}{note}{Environment.NewLine}")),
+            Log = AppendLog,
+            Progress = progress
+        };
 
         try
         {
-            var precheckDepth = Math.Min(maxDepth, ExactPrecheckDepth);
-            if (precheckDepth > 0)
-            {
-                AppendLog($"Exact precheck started up to depth {precheckDepth}.");
-                var precheckResult = await Task.Run(
-                    () => optimalSolver.Solve(start, target, precheckDepth, progress, AppendLog, solveCancellation.Token));
-                if (precheckResult.Found || solveCancellation.IsCancellationRequested)
-                {
-                    ShowResult(precheckResult);
-                    return;
-                }
-
-                AppendLog("Exact precheck did not find a short solution; fast two-phase solver continues.");
-            }
-
-            var quickResult = await Task.Run(
-                () => twoPhaseSolver.Solve(start, target, quickMaxMoves, progress, AppendLog, solveCancellation.Token));
-            if (!quickResult.Found && !solveCancellation.IsCancellationRequested)
-            {
-                quickResult = await Task.Run(
-                    () => quickSolver.Solve(start, target, quickMaxMoves, progress, AppendLog, solveCancellation.Token));
-            }
-
-            if (quickResult.Found)
-            {
-                ShowResult(quickResult);
-                if (quickResult.Moves.Count == 0) return;
-            }
-
-            if (solveCancellation.IsCancellationRequested)
-            {
-                _solutionBox.AppendText($"{Environment.NewLine}Canceled.{Environment.NewLine}");
-                return;
-            }
-
-            var refinementDepth = quickResult.Found ? Math.Min(maxDepth, quickResult.Moves.Count - 1) : maxDepth;
-            AppendLog($"Exact face-turn search started up to depth {refinementDepth}, with physical center alignment where needed.");
-            var result = await Task.Run(
-                () => optimalSolver.Solve(start, target, refinementDepth, progress, AppendLog, solveCancellation.Token));
-
-            if (solveCancellation.IsCancellationRequested)
-            {
-                ShowResult(result);
-                AppendLog("Exact search canceled; previous solutions remain available.");
-                return;
-            }
-
-            if (result.Found || !quickResult.Found)
-            {
-                ShowResult(result);
-            }
-            else
-            {
-                AppendLog($"Exact search found no shorter solution within depth {refinementDepth}; keeping the fast solution visible.");
-                _solutionBox.AppendText($"{Environment.NewLine}Exact search found no shorter solution within depth {refinementDepth}; keeping the fast solution above.{Environment.NewLine}");
-            }
+            await Task.Run(() => pipeline.Run(start, target, maxDepth, quickMaxMoves, solveCancellation.Token));
         }
         finally
         {
@@ -994,6 +942,12 @@ public partial class Form1 : Form
         }
 
         _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {line}{Environment.NewLine}");
+    }
+
+    private void RunOnUi(Action action)
+    {
+        if (InvokeRequired) TryBeginInvoke(action);
+        else action();
     }
 
     private void TryBeginInvoke(Action action)

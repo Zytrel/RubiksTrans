@@ -12,5 +12,7 @@
     <Compile Include="../RubiksTrans/Phase2Search.cs" Link="Phase2Search.cs" />
     <Compile Include="../RubiksTrans/Phase1Coordinates.cs" Link="Phase1Coordinates.cs" />
     <Compile Include="../RubiksTrans/OptimalSearch.cs" Link="OptimalSearch.cs" />
+    <Compile Include="../RubiksTrans/SolvePipeline.cs" Link="SolvePipeline.cs" />
+    <Compile Include="../RubiksTrans/SolverTables.cs" Link="SolverTables.cs" />
   </ItemGroup>
 </Project>

@@ -3,6 +3,7 @@ using System.Reflection;
 using RubiksTrans;
 
 if (args.Contains("--benchmark")) { SolverBenchmarks.Run(); return; }
+if (args.Contains("--table-load")) { SolverBenchmarks.LoadTablesOnce(); return; }
 
 if (args.Contains("--centers-only"))
 {
