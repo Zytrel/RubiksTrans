@@ -623,7 +623,7 @@ internal sealed class Cube4Tables
         var total = Stopwatch.StartNew();
 
         Phase1 = LoadOrBuildBytes(directory, "phase1", 1 << 24, log, token, () =>
-            Bfs(1 << 24, [HomeMask(1) | HomeMask(4)], Enumerable.Range(0, Cube4Move.Count).ToArray(),
+            Bfs(1 << 24, [(int)(HomeMask(1) | HomeMask(4))], Enumerable.Range(0, Cube4Move.Count).ToArray(),
                 (index, move) => (int)ApplyCenterMask((uint)index, move), token));
 
         var homeW = Rank16[CompressNonLr(HomeMask(0))];
