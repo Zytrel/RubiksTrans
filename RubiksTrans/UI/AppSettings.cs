@@ -10,6 +10,10 @@ internal sealed class AppSettings
 
     public string? LastCameraId { get; set; }
 
+    public int[]? MainWindowBounds { get; set; }
+
+    public bool MainWindowMaximized { get; set; }
+
     public static AppSettings Load()
     {
         try
