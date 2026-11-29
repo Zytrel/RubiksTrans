@@ -23,7 +23,17 @@ internal static class SolverCenterHandling
 {
     public static SolverResult Solve(
         CubeState start, CubeState target, int maxMoves, IProgress<SolverProgress>? progress, Action<string>? log,
-        CancellationToken cancellationToken, Func<CubeState, CubeState, int, SolverResult> search)
+        CancellationToken cancellationToken, Func<CubeState, CubeState, int, SolverResult> search) =>
+        Solve(start, target, maxMoves, progress, log, cancellationToken, (a, b, depth, _) => search(a, b, depth));
+
+    /// <summary>
+    /// Aligns centers, runs <paramref name="search"/> on the standardized pair and turns its result into
+    /// a physical, verified solution. The search also receives that completion step, so it can publish
+    /// intermediate results (e.g. anytime improvements) in the same physical form.
+    /// </summary>
+    public static SolverResult Solve(
+        CubeState start, CubeState target, int maxMoves, IProgress<SolverProgress>? progress, Action<string>? log,
+        CancellationToken cancellationToken, Func<CubeState, CubeState, int, Func<SolverResult, SolverResult>, SolverResult> search)
     {
         var stopwatch = Stopwatch.StartNew();
         SolverResult Failure(string message)
@@ -44,34 +54,39 @@ internal static class SolverCenterHandling
         if (rotations.Count > 0)
             log?.Invoke($"Physical center alignment: {string.Join(' ', rotations)}. Rotations count toward the move limit.");
 
+        SolverResult Complete(SolverResult result)
+        {
+            if (!result.Found)
+                return result;
+            var moves = rotations.Concat(result.Moves).ToArray();
+            var states = new List<CubeState> { start };
+            var replay = start;
+            foreach (var move in moves)
+            {
+                replay = replay.Apply(move);
+                states.Add(replay);
+            }
+            if (replay != target || moves.Length > maxMoves)
+                return Failure("Solver verification failed: the returned moves do not match the complete target within the move limit.");
+            var message = rotations.Count > 0
+                ? $"Physical solution found: {moves.Length} move(s), including {rotations.Count} cube rotation(s). Global optimality with rotations is not established."
+                : result.Message;
+            var finalProgress = result.FinalProgress with { Elapsed = stopwatch.Elapsed, ForwardDepth = moves.Length, Message = message };
+            if (rotations.Count > 0)
+            {
+                progress?.Report(finalProgress);
+                log?.Invoke($"Complete physical solution: {string.Join(' ', moves)}");
+            }
+            return result with
+            {
+                Moves = moves, States = states, Message = message, FinalProgress = finalProgress
+            };
+        }
+
         // Change only internal color names, consistently across both states.
         // Returned operations are actual rotations followed by actual face turns.
-        var result = search(alignedStart.InStandardCenterColorFrame(), target.InStandardCenterColorFrame(), maxMoves - rotations.Count);
-        if (!result.Found)
-            return result;
-        var moves = rotations.Concat(result.Moves).ToArray();
-        var states = new List<CubeState> { start };
-        var replay = start;
-        foreach (var move in moves)
-        {
-            replay = replay.Apply(move);
-            states.Add(replay);
-        }
-        if (replay != target || moves.Length > maxMoves)
-            return Failure("Solver verification failed: the returned moves do not match the complete target within the move limit.");
-        var message = rotations.Count > 0
-            ? $"Physical solution found: {moves.Length} move(s), including {rotations.Count} cube rotation(s). Global optimality with rotations is not established."
-            : result.Message;
-        var finalProgress = result.FinalProgress with { Elapsed = stopwatch.Elapsed, ForwardDepth = moves.Length, Message = message };
-        if (rotations.Count > 0)
-        {
-            progress?.Report(finalProgress);
-            log?.Invoke($"Complete physical solution: {string.Join(' ', moves)}");
-        }
-        return result with
-        {
-            Moves = moves, States = states, Message = message, FinalProgress = finalProgress
-        };
+        return Complete(search(alignedStart.InStandardCenterColorFrame(), target.InStandardCenterColorFrame(),
+            maxMoves - rotations.Count, Complete));
     }
 }
 
@@ -362,23 +377,49 @@ public sealed partial class TwoPhaseReductionSolver
         CubeState start, CubeState target, int maxQuickMoves,
         IProgress<SolverProgress>? progress, Action<string>? log, CancellationToken cancellationToken) =>
         SolverCenterHandling.Solve(start, target, maxQuickMoves, progress, log, cancellationToken,
-            (searchStart, searchTarget, remaining) => SolveCore(searchStart, searchTarget, remaining, progress, log, cancellationToken));
+            (searchStart, searchTarget, remaining) => SolveCore(searchStart, searchTarget, remaining, null, progress, log, cancellationToken));
+
+    /// <summary>
+    /// Anytime variant: keeps deepening phase 1 after each solution and searches only for strictly
+    /// shorter ones, passing every improvement (physical, verified) to <paramref name="improved"/>
+    /// immediately. Runs until no shorter two-phase solution exists within the limit or canceled;
+    /// the returned result is the best one found.
+    /// </summary>
+    public SolverResult SolveAnytime(
+        CubeState start, CubeState target, int maxMoves, Action<SolverResult> improved,
+        IProgress<SolverProgress>? progress, Action<string>? log, CancellationToken cancellationToken) =>
+        SolverCenterHandling.Solve(start, target, maxMoves, progress, log, cancellationToken,
+            (searchStart, searchTarget, remaining, complete) => SolveCore(searchStart, searchTarget, remaining,
+                core => { var physical = complete(core); if (physical.Found) improved(physical); },
+                progress, log, cancellationToken));
+
+    private sealed class Phase1Search(
+        Phase1PruningTables tables, Phase1MoveTables transitions, Stopwatch stopwatch,
+        SearchFeedback feedback, CancellationToken token, Func<IReadOnlyList<CubeMove>, bool> solved)
+    {
+        public readonly Phase1PruningTables Tables = tables;
+        public readonly Phase1MoveTables Transitions = transitions;
+        public readonly Stopwatch Stopwatch = stopwatch;
+        public readonly SearchFeedback Feedback = feedback;
+        public readonly CancellationToken Token = token;
+        /// <summary>Receives each complete solution; returns true to stop the search.</summary>
+        public readonly Func<IReadOnlyList<CubeMove>, bool> Solved = solved;
+        public readonly List<CubeMove> Prefix = [];
+        /// <summary>Longest total solution still of interest (inclusive).</summary>
+        public int Limit;
+        public int Nodes;
+    }
 
     private SolverResult SolveCore(
         CubeState start,
         CubeState target,
         int maxQuickMoves,
+        Action<SolverResult>? improved,
         IProgress<SolverProgress>? progress,
         Action<string>? log,
         CancellationToken cancellationToken)
     {
         var stopwatch = Stopwatch.StartNew();
-        if (target != CubeState.Solved)
-        {
-            var unsupported = Report(stopwatch, 0, 0, 0, "Two-phase solver: skipped; currently tuned for solved targets.", progress);
-            return new SolverResult(false, [], [], unsupported, "Two-phase solver supports solved targets for now.");
-        }
-
         if (start == target)
         {
             var final = Report(stopwatch, 0, 1, 0, "Two-phase solver: start and target are identical.", progress);
@@ -391,131 +432,116 @@ public sealed partial class TwoPhaseReductionSolver
         log?.Invoke("Two-phase solver: building/loading phase 1 pruning tables.");
         var tables = Phase1Tables.Value;
         var transitions = Phase1Transitions.Value;
-        log?.Invoke("Two-phase solver: phase 1 IDA* reduction toward G1 started.");
+        log?.Invoke(improved is null
+            ? "Two-phase solver: phase 1 IDA* reduction toward G1 started."
+            : $"Two-phase solver: searching for solutions shorter than {maxQuickMoves + 1} move(s).");
 
-        var phase1Moves = new List<CubeMove>();
-        var searchFeedback = new SearchFeedback(progress, log, stopwatch, start);
-        var nodesVisited = 0;
-        var coordinates = ReadPhase1Coordinates(start);
+        // Solving start relative to the target against the solved cube is equivalent and lets the
+        // solved-cube coordinates and tables serve arbitrary targets.
+        var relative = target == CubeState.Solved ? start : start.RelativeTo(target);
+        SolverResult? best = null;
+        Phase1Search? search = null;
+        search = new Phase1Search(tables, transitions, stopwatch, new SearchFeedback(progress, log, stopwatch, relative),
+            cancellationToken, moves =>
+            {
+                var result = BuildResult(start, target, moves, stopwatch, search!.Nodes, improved is null ? progress : null, log);
+                if (!result.Found) return false;
+                best = result;
+                if (improved is null) return true;
+                improved(result);
+                search.Limit = moves.Count - 1;
+                return false;
+            }) { Limit = maxQuickMoves };
+        var coordinates = ReadPhase1Coordinates(relative);
         var initialHeuristic = Phase1Heuristic(coordinates, tables);
-        for (var depth = initialHeuristic; depth <= maxQuickMoves; depth++)
+        for (var depth = initialHeuristic; depth <= search.Limit; depth++)
         {
             if (cancellationToken.IsCancellationRequested)
+                return best ?? CanceledResult(stopwatch, depth, 0, search.Nodes, progress);
+
+            if (improved is null)
             {
-                return CanceledResult(stopwatch, depth, 0, nodesVisited, progress);
+                Report(stopwatch, depth, 0, search.Nodes, $"Two-phase solver: phase 1 searching up to {depth} move(s).", progress);
+                log?.Invoke($"Two-phase solver: phase 1 searching up to {depth} move(s).");
             }
 
-            Report(stopwatch, depth, 0, nodesVisited, $"Two-phase solver: phase 1 searching up to {depth} move(s).", progress);
-            log?.Invoke($"Two-phase solver: phase 1 searching up to {depth} move(s).");
-
-            if (SearchPhase1(
-                    coordinates,
-                    transitions,
-                    depth,
-                    maxQuickMoves,
-                    null,
-                    tables,
-                    phase1Moves,
-                    stopwatch,
-                    searchFeedback,
-                    cancellationToken,
-                    ref nodesVisited,
-                    out var solution))
-            {
-                return BuildResult(start, solution, stopwatch, nodesVisited, progress, log);
-            }
+            if (SearchPhase1(coordinates, depth, 18, search))
+                return best!;
         }
 
+        if (best is not null)
+            return best;
         if (cancellationToken.IsCancellationRequested)
-            return CanceledResult(stopwatch, maxQuickMoves, 0, nodesVisited, progress);
-        var finalProgress = Report(stopwatch, maxQuickMoves, 0, nodesVisited, "Two-phase solver: no quick two-phase solution within the configured move limit.", progress);
+            return CanceledResult(stopwatch, maxQuickMoves, 0, search.Nodes, progress);
+        if (improved is not null)
+            return new SolverResult(false, [], [], Report(stopwatch, maxQuickMoves, 0, search.Nodes, "Two-phase solver: no shorter two-phase solution.", null),
+                "Two-phase solver found no shorter solution.");
+        var finalProgress = Report(stopwatch, maxQuickMoves, 0, search.Nodes, "Two-phase solver: no quick two-phase solution within the configured move limit.", progress);
         log?.Invoke("Two-phase solver: no quick two-phase solution within the configured move limit; heuristic fallback continues.");
         return new SolverResult(false, [], [], finalProgress, "Two-phase solver did not find a first solution.");
     }
 
-    private static bool SearchPhase1(
-        Phase1Coordinates coordinates,
-        Phase1MoveTables transitions,
-        int remainingDepth,
-        int maxQuickMoves,
-        CubeMove? previousMove,
-        Phase1PruningTables tables,
-        List<CubeMove> phase1Moves,
-        Stopwatch stopwatch,
-        SearchFeedback progress,
-        CancellationToken cancellationToken,
-        ref int nodesVisited,
-        out IReadOnlyList<CubeMove> solution)
+    /// <param name="previousMove">Index into <see cref="CubeMove.All"/> of the last move, 18 for none.</param>
+    private static bool SearchPhase1(Phase1Coordinates coordinates, int remainingDepth, int previousMove, Phase1Search search)
     {
-        solution = Array.Empty<CubeMove>();
-        if (cancellationToken.IsCancellationRequested)
-        {
+        if (search.Token.IsCancellationRequested)
             return false;
-        }
-        nodesVisited++;
-        if ((nodesVisited & 65535) == 0)
-            Report(stopwatch, phase1Moves.Count + remainingDepth, 0, nodesVisited,
-                $"Two-phase solver: phase 1 searched {nodesVisited:N0} nodes.", progress);
+        search.Nodes++;
+        if ((search.Nodes & 65535) == 0)
+            Report(search.Stopwatch, search.Prefix.Count + remainingDepth, 0, search.Nodes,
+                $"Two-phase solver: phase 1 searched {search.Nodes:N0} nodes.", search.Feedback);
 
-        var heuristic = Phase1Heuristic(coordinates, tables);
+        var heuristic = Phase1Heuristic(coordinates, search.Tables);
         if (heuristic > remainingDepth)
-        {
             return false;
-        }
 
-        // Shorter G1 prefixes were already tested by preceding IDA* bounds.
-        if (heuristic == 0 && remainingDepth == 0)
+        // Shorter G1 prefixes were already tested by preceding IDA* bounds. A prefix whose last move
+        // keeps G1 was in G1 one move earlier; its phase 2 search already covered this candidate.
+        if (heuristic == 0 && remainingDepth == 0 && (previousMove == 18 || !IsPhase2Move(previousMove)))
         {
-            var remainingQuickMoves = Math.Min(MaxPhase2Depth, maxQuickMoves - phase1Moves.Count);
-            progress.Candidate(phase1Moves.Count, remainingQuickMoves);
-            var phase2Moves = SolvePhase2Candidate(phase1Moves, remainingQuickMoves, stopwatch, progress, cancellationToken);
-            if (phase2Moves is not null)
-            {
-                solution = phase1Moves.Concat(phase2Moves).ToList();
+            var remainingQuickMoves = Math.Min(MaxPhase2Depth, search.Limit - search.Prefix.Count);
+            search.Feedback.Candidate(search.Prefix.Count, remainingQuickMoves);
+            var phase2Moves = SolvePhase2Candidate(search.Prefix, remainingQuickMoves, search.Stopwatch, search.Feedback, search.Token);
+            if (phase2Moves is not null && search.Solved(search.Prefix.Concat(phase2Moves).ToList()))
                 return true;
-            }
         }
 
         if (remainingDepth == 0)
-        {
             return false;
-        }
 
-        var allowed = CubeMove.AllowedAfter(previousMove, forward: true);
-        for (var i = 0; i < allowed.Count; i++)
+        var allowed = AllowedMoveIndices[previousMove];
+        for (var i = 0; i < allowed.Length; i++)
         {
-            var move = allowed[i];
-            var moveIndex = (int)move.Face * 3 + move.Turns - 1;
+            int moveIndex = allowed[i];
             var next = new Phase1Coordinates(
-                transitions.Corners[coordinates.Corners * Phase1MoveCount + moveIndex],
-                transitions.Edges[coordinates.Edges * Phase1MoveCount + moveIndex],
-                transitions.Slice[coordinates.Slice * Phase1MoveCount + moveIndex]);
-            phase1Moves.Add(move);
-            if (SearchPhase1(
-                    next,
-                    transitions,
-                    remainingDepth - 1,
-                    maxQuickMoves,
-                    move,
-                    tables,
-                    phase1Moves,
-                    stopwatch,
-                    progress,
-                    cancellationToken,
-                    ref nodesVisited,
-                    out solution))
-            {
+                search.Transitions.Corners[coordinates.Corners * Phase1MoveCount + moveIndex],
+                search.Transitions.Edges[coordinates.Edges * Phase1MoveCount + moveIndex],
+                search.Transitions.Slice[coordinates.Slice * Phase1MoveCount + moveIndex]);
+            search.Prefix.Add(CubeMove.All[moveIndex]);
+            if (SearchPhase1(next, remainingDepth - 1, moveIndex, search))
                 return true;
-            }
-
-            phase1Moves.RemoveAt(phase1Moves.Count - 1);
+            search.Prefix.RemoveAt(search.Prefix.Count - 1);
+            // An anytime improvement may have shrunk the limit below this branch's length.
+            if (search.Prefix.Count + remainingDepth > search.Limit)
+                return false;
         }
 
         return false;
     }
 
+    /// <summary>U and D turns and half turns of the other faces keep a cube inside G1.</summary>
+    private static bool IsPhase2Move(int moveIndex) =>
+        moveIndex / 3 is (int)CubeFace.U or (int)CubeFace.D || moveIndex % 3 == 1;
+
+    /// <summary>Move indices allowed after a previous move index (18 = no previous move), axis-pruned.</summary>
+    internal static readonly byte[][] AllowedMoveIndices = Enumerable.Range(0, 19)
+        .Select(previous => CubeMove.AllowedAfter(previous == 18 ? null : CubeMove.All[previous], forward: true)
+            .Select(move => (byte)((int)move.Face * 3 + move.Turns - 1)).ToArray())
+        .ToArray();
+
     private static SolverResult BuildResult(
         CubeState start,
+        CubeState target,
         IReadOnlyList<CubeMove> moves,
         Stopwatch stopwatch,
         int visited,
@@ -528,10 +554,9 @@ public sealed partial class TwoPhaseReductionSolver
         {
             state = state.Apply(moves[i]);
             states.Add(state);
-            log?.Invoke($"Intermediate solution {i + 1} found: {moves[i]} -> {CubeState.ToPrettyString(state)}");
         }
 
-        if (state != CubeState.Solved)
+        if (state != target)
         {
             var failed = Report(stopwatch, moves.Count, 0, visited, "Two-phase solver: internal verification failed.", progress);
             return new SolverResult(false, [], [], failed, "Two-phase solver produced an invalid candidate.");
@@ -539,7 +564,7 @@ public sealed partial class TwoPhaseReductionSolver
 
         var message = $"Fast two-phase reduction solution found: {moves.Count} move(s). Optimal search continues.";
         var final = Report(stopwatch, moves.Count, 0, visited, message, progress);
-        log?.Invoke($"Two-phase solver: first solution found with {moves.Count} move(s): {string.Join(' ', moves)}");
+        log?.Invoke($"Two-phase solver: solution found with {moves.Count} move(s): {string.Join(' ', moves)}");
         return new SolverResult(true, moves, states, final, message);
     }
 

@@ -6,19 +6,36 @@ namespace RubiksTrans;
 public sealed class OptimalCubeSolver
 {
     public SolverResult Solve(CubeState start, CubeState target, int maxDepth,
-        IProgress<SolverProgress>? progress, Action<string>? log, CancellationToken cancellationToken)
+        IProgress<SolverProgress>? progress, Action<string>? log, CancellationToken cancellationToken) =>
+        Solve(start, target, maxDepth, progress, log, cancellationToken, null);
+
+    /// <param name="currentLimit">
+    /// Optional total move limit that may shrink while searching (e.g. when a shorter solution is found
+    /// elsewhere); the search stops once its depth exceeds it. Never raises <paramref name="maxDepth"/>.
+    /// </param>
+    public SolverResult Solve(CubeState start, CubeState target, int maxDepth,
+        IProgress<SolverProgress>? progress, Action<string>? log, CancellationToken cancellationToken, Func<int>? currentLimit)
     {
         // Shallow BFS avoids paying for deeper pruning tables on easy inputs.
         if (maxDepth <= 7)
             return new BidirectionalCubeSolver().Solve(start, target, maxDepth, progress, log, cancellationToken);
         return SolverCenterHandling.Solve(start, target, maxDepth, progress, log, cancellationToken,
-            (a, b, depth) => TwoPhaseReductionSolver.SolveOptimalCore(a, b, depth, progress, log, cancellationToken));
+            (a, b, depth) =>
+            {
+                // depth excludes the center-alignment rotations; shift the shared limit the same way.
+                var rotations = maxDepth - depth;
+                Func<int>? limit = currentLimit is null ? null : () => Math.Min(depth, currentLimit() - rotations);
+                return TwoPhaseReductionSolver.SolveOptimalCore(a, b, depth, progress, log, cancellationToken, limit);
+            });
     }
 }
 
 public sealed partial class TwoPhaseReductionSolver
 {
     private const int EdgePatternCount = 665_280; // 12P6: ordered positions of six selected edges.
+    private const string ExactCacheFile = "exact-pruning-v1.bin";
+    private const string ExactCacheTag = "RubiksTrans.ExactPruning";
+    private const int ExactCacheVersion = 1;
     private static readonly object ExactTableLock = new();
     private static ExactTables? _exactTables;
     private sealed record ExactTables(ushort[] Corners, int[] Edges,
@@ -41,7 +58,7 @@ public sealed partial class TwoPhaseReductionSolver
     }
 
     internal static SolverResult SolveOptimalCore(CubeState start, CubeState target, int maxDepth,
-        IProgress<SolverProgress>? progress, Action<string>? log, CancellationToken token)
+        IProgress<SolverProgress>? progress, Action<string>? log, CancellationToken token, Func<int>? currentLimit = null)
     {
         var stopwatch = Stopwatch.StartNew();
         SolverResult Failure(string message, long nodes = 0)
@@ -77,6 +94,8 @@ public sealed partial class TwoPhaseReductionSolver
         for (var bound = lowerBound; bound <= maxDepth; bound++)
         {
             if (token.IsCancellationRequested) return Failure("Exact search canceled.", context.Nodes);
+            if (currentLimit is not null && bound > currentLimit())
+                return Failure($"No solution found up to depth {bound - 1}.", context.Nodes);
             context.Bound = bound;
             var message = $"Exact IDA*: searching depth {bound} (limit {maxDepth}).";
             log?.Invoke(message);
@@ -182,10 +201,21 @@ public sealed partial class TwoPhaseReductionSolver
                 }
             }
             var lastRoot = RankEdgePattern([6, 7, 8, 9, 10, 11]);
-            var cornerDistances = BuildExactDistances(PermutationCount, 0, (rank, m) => cornerMoves[rank * 18 + m], token);
-            var firstEdges = BuildExactDistances(EdgePatternCount, 0, (rank, m) => edgeMoves[rank * 18 + m], token);
-            var lastEdges = BuildExactDistances(EdgePatternCount, lastRoot, (rank, m) => edgeMoves[rank * 18 + m], token);
-            if (cornerDistances is null || firstEdges is null || lastEdges is null || token.IsCancellationRequested) return null;
+            byte[]? cornerDistances, firstEdges, lastEdges;
+            if (TableCache.TryLoad(ExactCacheFile, ExactCacheTag, ExactCacheVersion, [PermutationCount, EdgePatternCount, EdgePatternCount]) is [var c, var f, var l])
+            {
+                (cornerDistances, firstEdges, lastEdges) = (c, f, l);
+                Report(stopwatch, 0, 0, 0, "Exact solver: pruning tables loaded from disk cache.", progress);
+            }
+            else
+            {
+                cornerDistances = BuildExactDistances(PermutationCount, 0, (rank, m) => cornerMoves[rank * 18 + m], token);
+                firstEdges = BuildExactDistances(EdgePatternCount, 0, (rank, m) => edgeMoves[rank * 18 + m], token);
+                lastEdges = BuildExactDistances(EdgePatternCount, lastRoot, (rank, m) => edgeMoves[rank * 18 + m], token);
+                if (cornerDistances is null || firstEdges is null || lastEdges is null || token.IsCancellationRequested) return null;
+                TableCache.TrySave(ExactCacheFile, ExactCacheTag, ExactCacheVersion, [cornerDistances, firstEdges, lastEdges]);
+            }
+            if (token.IsCancellationRequested) return null;
             _exactTables = new(cornerMoves, edgeMoves, cornerDistances, firstEdges, lastEdges, lastRoot);
             Report(stopwatch, 0, 0, 0, "Exact solver: permutation pruning tables ready.", progress);
             return _exactTables;

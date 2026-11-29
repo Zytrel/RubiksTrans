@@ -139,6 +139,7 @@ Check(solver.Solve(CubeState.Solved, CubeState.Solved, 0, null, null, Cancellati
     "Solved input failed.");
 Console.WriteLine("PASS public cancellation");
 OptimalSearchChecks.Run();
+PipelineChecks.Run();
 CenterEditingChecks.Run();
 Console.WriteLine("All checks passed.");
 

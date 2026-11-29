@@ -29,6 +29,8 @@ public partial class Form1 : Form
     private int _solutionRunCount;
     private int _previewStepIndex = -1;
     private CancellationTokenSource? _solveCancellation;
+    private readonly CancellationTokenSource _appClosing = new();
+    private Task _tablePreload = Task.CompletedTask;
 
     internal static readonly (char Code, string Name, Color Color)[] ColorChoices =
     [
@@ -78,10 +80,40 @@ public partial class Form1 : Form
 
         base.OnLoad(e);
         UpdateToolbarHeight();
+        StartTablePreload();
+    }
+
+    /// <summary>
+    /// Loads (or on first run builds and caches) all solver tables in the background so the first
+    /// solve does not pay for them. A solve started meanwhile simply waits for the shared tables.
+    /// </summary>
+    private void StartTablePreload()
+    {
+        var token = _appClosing.Token;
+        var progress = new Progress<SolverProgress>(p =>
+        {
+            if (_solveCancellation is null) UpdateStats(p);
+        });
+        AppendLog("Loading solver tables in the background…");
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        _tablePreload = Task.Run(() =>
+        {
+            var ready = SolverTables.Prepare(progress, token);
+            if (token.IsCancellationRequested) return;
+            AppendLog(ready
+                ? $"Solver tables ready ({timer.Elapsed.TotalSeconds:N1}s)."
+                : "Solver table preload did not finish; tables will be prepared on demand.");
+            RunOnUi(() =>
+            {
+                if (_solveCancellation is null)
+                    UpdateStats(new SolverProgress(timer.Elapsed, 0, 0, 0, 0, 0, 0, ready ? "Ready." : "Tables will be prepared on demand."));
+            });
+        }, token);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        _appClosing.Cancel();
         SaveWindowPlacement();
         base.OnFormClosing(e);
     }
@@ -706,6 +738,8 @@ public partial class Form1 : Form
         ClearSolutionSteps();
         _logBox.Clear();
         AppendLog("Search started. Fast table-based two-phase pipeline runs first; exact optimal search follows.");
+        if (!_tablePreload.IsCompleted)
+            AppendLog("Solver tables are still loading; the search starts as soon as they are ready.");
 
         var progress = new Progress<SolverProgress>(UpdateStats);
         var start = _startEditor.State;
