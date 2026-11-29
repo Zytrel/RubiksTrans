@@ -84,7 +84,7 @@ public partial class Form1 : Form
             Dock = DockStyle.Fill,
             ColumnCount = 1,
             RowCount = 5,
-            MinimumSize = new Size(1000, 680),
+            MinimumSize = new Size(860, 560),
             Padding = new Padding(14, 10, 14, 4),
             BackColor = Theme.Background
         };
@@ -351,8 +351,11 @@ public partial class Form1 : Form
         return field;
     }
 
+    private const string DividerTag = "divider";
+
     private static Control CreateDivider() => new Panel
     {
+        Tag = DividerTag,
         Size = new Size(1, 52),
         BackColor = Theme.Border,
         Margin = new Padding(0, 2, 20, 6)
@@ -365,7 +368,7 @@ public partial class Form1 : Form
                         _toolbarActions.PreferredSize.Width - _toolbarActions.Margin.Horizontal;
         if (available <= 0) return;
 
-        var flowHeight = _toolbarFlow.Controls.Count == 0 ? 0 : _toolbarFlow.GetPreferredSize(new Size(available, 0)).Height;
+        var flowHeight = MeasureToolbarFlow(available);
         var height = Math.Max(flowHeight, _toolbarActions.PreferredSize.Height + _toolbarActions.Margin.Vertical) +
                      _toolbarCard.Padding.Vertical + _toolbarCard.Margin.Vertical;
         var style = _root.RowStyles[ToolbarRow];
@@ -373,6 +376,46 @@ public partial class Form1 : Form
         {
             style.Height = height;
         }
+    }
+
+    /// <summary>
+    /// Computes the wrapped height of the toolbar fields for the given width and hides dividers
+    /// that would otherwise dangle at the end of a row.
+    /// </summary>
+    private int MeasureToolbarFlow(int available)
+    {
+        var controls = _toolbarFlow.Controls.Cast<Control>().ToList();
+        var sizes = controls.Select(c =>
+        {
+            var size = c.AutoSize ? c.GetPreferredSize(Size.Empty) : c.Size;
+            return new Size(size.Width + c.Margin.Horizontal, size.Height + c.Margin.Vertical);
+        }).ToList();
+
+        int x = 0, rowHeight = 0, total = 0;
+        for (var i = 0; i < controls.Count; i++)
+        {
+            var isDivider = controls[i].Tag as string == DividerTag;
+            var nextWidth = i + 1 < controls.Count ? sizes[i + 1].Width : 0;
+            if (isDivider)
+            {
+                // A divider is only shown when the following field still fits on the same row.
+                var fits = x > 0 && i + 1 < controls.Count && x + sizes[i].Width + nextWidth <= available;
+                controls[i].Visible = fits;
+                if (!fits) continue;
+            }
+
+            if (x > 0 && x + sizes[i].Width > available)
+            {
+                total += rowHeight;
+                x = 0;
+                rowHeight = 0;
+            }
+
+            x += sizes[i].Width;
+            rowHeight = Math.Max(rowHeight, sizes[i].Height);
+        }
+
+        return total + rowHeight;
     }
 
     private Control CreateResultsArea()
