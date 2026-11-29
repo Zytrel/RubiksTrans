@@ -3,6 +3,7 @@ using System.Reflection;
 using RubiksTrans;
 
 if (args.Contains("--benchmark")) { SolverBenchmarks.Run(); return; }
+if (args.Contains("--table-load")) { SolverBenchmarks.LoadTablesOnce(); return; }
 
 if (args.Contains("--centers-only"))
 {
@@ -138,6 +139,7 @@ Check(solver.Solve(CubeState.Solved, CubeState.Solved, 0, null, null, Cancellati
     "Solved input failed.");
 Console.WriteLine("PASS public cancellation");
 OptimalSearchChecks.Run();
+PipelineChecks.Run();
 CenterEditingChecks.Run();
 Console.WriteLine("All checks passed.");
 

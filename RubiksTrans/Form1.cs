@@ -2,7 +2,6 @@ namespace RubiksTrans;
 
 public partial class Form1 : Form
 {
-    private const int ExactPrecheckDepth = 7;
     private const int ToolbarRow = 2;
     private readonly CubeEditor _startEditor = new();
     private readonly CubeEditor _targetEditor = new();
@@ -30,6 +29,8 @@ public partial class Form1 : Form
     private int _solutionRunCount;
     private int _previewStepIndex = -1;
     private CancellationTokenSource? _solveCancellation;
+    private readonly CancellationTokenSource _appClosing = new();
+    private Task _tablePreload = Task.CompletedTask;
 
     internal static readonly (char Code, string Name, Color Color)[] ColorChoices =
     [
@@ -79,10 +80,40 @@ public partial class Form1 : Form
 
         base.OnLoad(e);
         UpdateToolbarHeight();
+        StartTablePreload();
+    }
+
+    /// <summary>
+    /// Loads (or on first run builds and caches) all solver tables in the background so the first
+    /// solve does not pay for them. A solve started meanwhile simply waits for the shared tables.
+    /// </summary>
+    private void StartTablePreload()
+    {
+        var token = _appClosing.Token;
+        var progress = new Progress<SolverProgress>(p =>
+        {
+            if (_solveCancellation is null) UpdateStats(p);
+        });
+        AppendLog("Loading solver tables in the background…");
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        _tablePreload = Task.Run(() =>
+        {
+            var ready = SolverTables.Prepare(progress, token);
+            if (token.IsCancellationRequested) return;
+            AppendLog(ready
+                ? $"Solver tables ready ({timer.Elapsed.TotalSeconds:N1}s)."
+                : "Solver table preload did not finish; tables will be prepared on demand.");
+            RunOnUi(() =>
+            {
+                if (_solveCancellation is null)
+                    UpdateStats(new SolverProgress(timer.Elapsed, 0, 0, 0, 0, 0, 0, ready ? "Ready." : "Tables will be prepared on demand."));
+            });
+        }, token);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        _appClosing.Cancel();
         SaveWindowPlacement();
         base.OnFormClosing(e);
     }
@@ -718,74 +749,25 @@ public partial class Form1 : Form
         ClearSolutionSteps();
         _logBox.Clear();
         AppendLog("Search started. Fast table-based two-phase pipeline runs first; exact optimal search follows.");
+        if (!_tablePreload.IsCompleted)
+            AppendLog("Solver tables are still loading; the search starts as soon as they are ready.");
 
         var progress = new Progress<SolverProgress>(UpdateStats);
-        var twoPhaseSolver = new TwoPhaseReductionSolver();
-        var quickSolver = new QuickBeamCubeSolver();
-        var optimalSolver = new OptimalCubeSolver();
         var start = _startEditor.State;
         var target = _targetEditor.State;
         var maxDepth = _maxDepthBox.Value;
         var quickMaxMoves = _quickMaxMovesBox.Value;
+        var pipeline = new SolvePipeline
+        {
+            ShowResult = result => RunOnUi(() => ShowResult(result)),
+            Note = note => RunOnUi(() => _solutionBox.AppendText($"{Environment.NewLine}{note}{Environment.NewLine}")),
+            Log = AppendLog,
+            Progress = progress
+        };
 
         try
         {
-            var precheckDepth = Math.Min(maxDepth, ExactPrecheckDepth);
-            if (precheckDepth > 0)
-            {
-                AppendLog($"Exact precheck started up to depth {precheckDepth}.");
-                var precheckResult = await Task.Run(
-                    () => optimalSolver.Solve(start, target, precheckDepth, progress, AppendLog, solveCancellation.Token));
-                if (precheckResult.Found || solveCancellation.IsCancellationRequested)
-                {
-                    ShowResult(precheckResult);
-                    return;
-                }
-
-                AppendLog("Exact precheck did not find a short solution; fast two-phase solver continues.");
-            }
-
-            var quickResult = await Task.Run(
-                () => twoPhaseSolver.Solve(start, target, quickMaxMoves, progress, AppendLog, solveCancellation.Token));
-            if (!quickResult.Found && !solveCancellation.IsCancellationRequested)
-            {
-                quickResult = await Task.Run(
-                    () => quickSolver.Solve(start, target, quickMaxMoves, progress, AppendLog, solveCancellation.Token));
-            }
-
-            if (quickResult.Found)
-            {
-                ShowResult(quickResult);
-                if (quickResult.Moves.Count == 0) return;
-            }
-
-            if (solveCancellation.IsCancellationRequested)
-            {
-                _solutionBox.AppendText($"{Environment.NewLine}Canceled.{Environment.NewLine}");
-                return;
-            }
-
-            var refinementDepth = quickResult.Found ? Math.Min(maxDepth, quickResult.Moves.Count - 1) : maxDepth;
-            AppendLog($"Exact face-turn search started up to depth {refinementDepth}, with physical center alignment where needed.");
-            var result = await Task.Run(
-                () => optimalSolver.Solve(start, target, refinementDepth, progress, AppendLog, solveCancellation.Token));
-
-            if (solveCancellation.IsCancellationRequested)
-            {
-                ShowResult(result);
-                AppendLog("Exact search canceled; previous solutions remain available.");
-                return;
-            }
-
-            if (result.Found || !quickResult.Found)
-            {
-                ShowResult(result);
-            }
-            else
-            {
-                AppendLog($"Exact search found no shorter solution within depth {refinementDepth}; keeping the fast solution visible.");
-                _solutionBox.AppendText($"{Environment.NewLine}Exact search found no shorter solution within depth {refinementDepth}; keeping the fast solution above.{Environment.NewLine}");
-            }
+            await Task.Run(() => pipeline.Run(start, target, maxDepth, quickMaxMoves, solveCancellation.Token));
         }
         finally
         {
@@ -1010,6 +992,12 @@ public partial class Form1 : Form
         }
 
         _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {line}{Environment.NewLine}");
+    }
+
+    private void RunOnUi(Action action)
+    {
+        if (InvokeRequired) TryBeginInvoke(action);
+        else action();
     }
 
     private void TryBeginInvoke(Action action)
