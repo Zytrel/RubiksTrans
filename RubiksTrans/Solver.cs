@@ -502,7 +502,7 @@ public sealed partial class TwoPhaseReductionSolver
             var remainingQuickMoves = Math.Min(MaxPhase2Depth, search.Limit - search.Prefix.Count);
             search.Feedback.Candidate(search.Prefix.Count, remainingQuickMoves);
             var phase2Moves = SolvePhase2Candidate(search.Prefix, remainingQuickMoves, search.Stopwatch, search.Feedback, search.Token);
-            if (phase2Moves is not null && search.Solved(search.Prefix.Concat(phase2Moves).ToList()))
+            if (phase2Moves is not null && search.Solved(CubeMove.Simplify(search.Prefix.Concat(phase2Moves))))
                 return true;
         }
 
