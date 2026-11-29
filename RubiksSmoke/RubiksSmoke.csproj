@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../RubiksTrans/CubeState.cs" Link="CubeState.cs" />
+    <Compile Include="../RubiksTrans/Move.cs" Link="Move.cs" />
+    <Compile Include="../RubiksTrans/Solver.cs" Link="Solver.cs" />
+    <Compile Include="../RubiksTrans/Phase2Search.cs" Link="Phase2Search.cs" />
+    <Compile Include="../RubiksTrans/Phase1Coordinates.cs" Link="Phase1Coordinates.cs" />
+    <Compile Include="../RubiksTrans/OptimalSearch.cs" Link="OptimalSearch.cs" />
+  </ItemGroup>
+</Project>
