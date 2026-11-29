@@ -2,7 +2,6 @@ namespace RubiksTrans;
 
 public partial class Form1 : Form
 {
-    private const int ExactPrecheckDepth = 7;
     private const int ToolbarRow = 2;
     private readonly CubeEditor _startEditor = new();
     private readonly CubeEditor _targetEditor = new();
@@ -30,6 +29,8 @@ public partial class Form1 : Form
     private int _solutionRunCount;
     private int _previewStepIndex = -1;
     private CancellationTokenSource? _solveCancellation;
+    private readonly CancellationTokenSource _appClosing = new();
+    private Task _tablePreload = Task.CompletedTask;
 
     internal static readonly (char Code, string Name, Color Color)[] ColorChoices =
     [
@@ -79,10 +80,40 @@ public partial class Form1 : Form
 
         base.OnLoad(e);
         UpdateToolbarHeight();
+        StartTablePreload();
+    }
+
+    /// <summary>
+    /// Loads (or on first run builds and caches) all solver tables in the background so the first
+    /// solve does not pay for them. A solve started meanwhile simply waits for the shared tables.
+    /// </summary>
+    private void StartTablePreload()
+    {
+        var token = _appClosing.Token;
+        var progress = new Progress<SolverProgress>(p =>
+        {
+            if (_solveCancellation is null) UpdateStats(p);
+        });
+        AppendLog("Loading solver tables in the background…");
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        _tablePreload = Task.Run(() =>
+        {
+            var ready = SolverTables.Prepare(progress, token);
+            if (token.IsCancellationRequested) return;
+            AppendLog(ready
+                ? $"Solver tables ready ({timer.Elapsed.TotalSeconds:N1}s)."
+                : "Solver table preload did not finish; tables will be prepared on demand.");
+            RunOnUi(() =>
+            {
+                if (_solveCancellation is null)
+                    UpdateStats(new SolverProgress(timer.Elapsed, 0, 0, 0, 0, 0, 0, ready ? "Ready." : "Tables will be prepared on demand."));
+            });
+        }, token);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        _appClosing.Cancel();
         SaveWindowPlacement();
         base.OnFormClosing(e);
     }
@@ -238,12 +269,19 @@ public partial class Form1 : Form
         editors.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34));
         editors.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
 
+        // Both cube cards share the same action set in the same order:
+        // Webcam scan · Scramble · Copy other · Reset. The scramble length stepper stays in the controls bar.
         var startCard = CreateEditorCard("Start configuration", _startEditor);
-        var useTarget = CreateHeaderButton("Copy target", CopyTargetToStart);
-        startCard.AddActions(useTarget, CreateHeaderButton("Reset", () => _startEditor.SetSolved()));
+        startCard.AddActions(
+            CreateCubeAction("Scramble", () => RandomizeStart()),
+            CreateCubeAction("Copy target", CopyTargetToStart),
+            CreateCubeAction("Reset", () => _startEditor.SetSolved()));
 
         var targetCard = CreateEditorCard("Target configuration", _targetEditor);
-        targetCard.AddActions(CreateHeaderButton("Reset", () => _targetEditor.SetSolved()));
+        targetCard.AddActions(
+            CreateCubeAction("Scramble", () => RandomizeStart(_targetEditor, "Target scramble")),
+            CreateCubeAction("Copy start", CopyStartToTarget),
+            CreateCubeAction("Reset", () => _targetEditor.SetSolved()));
 
         editors.Controls.Add(startCard, 0, 0);
         editors.Controls.Add(new FlowArrow { Dock = DockStyle.Fill }, 1, 0);
@@ -257,17 +295,23 @@ public partial class Form1 : Form
         editor.Dock = DockStyle.Fill;
         card.Body.Controls.Add(editor);
 
-        var scan = CreateHeaderButton("Webcam scan…", () =>
+        var scan = CreateCubeAction("Webcam scan…", () =>
         {
             using var wizard = new WebcamScanForm(title, editor.Dimension);
             if (wizard.ShowDialog(this) == DialogResult.OK)
                 editor.SetStickerState(wizard.Result, editor.Dimension);
         });
-        scan.Kind = ButtonKind.Secondary;
         scan.Enabled = _solveButton.Enabled;
         _solveButton.EnabledChanged += (_, _) => scan.Enabled = _solveButton.Enabled;
         card.AddActions(scan);
         return card;
+    }
+
+    private static FlatButton CreateCubeAction(string text, Action click)
+    {
+        var button = CreateHeaderButton(text, click);
+        button.Kind = ButtonKind.Secondary;
+        return button;
     }
 
     private static FlatButton CreateHeaderButton(string text, Action click)
@@ -321,10 +365,8 @@ public partial class Form1 : Form
 
         _scrambleLengthBox.Minimum = 1;
         _scrambleLengthBox.Maximum = 20;
-        _scrambleLengthBox.Value = 6;
-        var scrambleButton = new FlatButton { Text = "Scramble", Width = 104, Margin = new Padding(8, 0, 0, 0) };
-        scrambleButton.Click += (_, _) => RandomizeStart();
-        _toolbarFlow.Controls.Add(Field("Scramble moves", out _, _scrambleLengthBox, scrambleButton));
+        _scrambleLengthBox.Value = 10;
+        _toolbarFlow.Controls.Add(Field("Scramble moves", out _, _scrambleLengthBox));
         _toolbarFlow.Controls.Add(CreateDivider());
 
         _maxDepthBox.Minimum = 0;
@@ -516,7 +558,7 @@ public partial class Form1 : Form
         }
     }
 
-    private void RandomizeStart()
+    private void RandomizeStart(CubeEditor? editor = null, string label = "Scramble")
     {
         if (CurrentCubeSize != 3)
         {
@@ -551,9 +593,9 @@ public partial class Form1 : Form
             state = state.Apply(move);
         }
 
-        _startEditor.SetState(state);
-        _solutionBox.AppendText($"{Environment.NewLine}Scramble:{Environment.NewLine}{string.Join(' ', moves)}{Environment.NewLine}");
-        AppendLog($"Scramble set: {string.Join(' ', moves)}");
+        (editor ?? _startEditor).SetState(state);
+        _solutionBox.AppendText($"{Environment.NewLine}{label}:{Environment.NewLine}{string.Join(' ', moves)}{Environment.NewLine}");
+        AppendLog($"{label} set: {string.Join(' ', moves)}");
     }
 
     private Control CreateSolutionPanel()
@@ -707,74 +749,25 @@ public partial class Form1 : Form
         ClearSolutionSteps();
         _logBox.Clear();
         AppendLog("Search started. Fast table-based two-phase pipeline runs first; exact optimal search follows.");
+        if (!_tablePreload.IsCompleted)
+            AppendLog("Solver tables are still loading; the search starts as soon as they are ready.");
 
         var progress = new Progress<SolverProgress>(UpdateStats);
-        var twoPhaseSolver = new TwoPhaseReductionSolver();
-        var quickSolver = new QuickBeamCubeSolver();
-        var optimalSolver = new OptimalCubeSolver();
         var start = _startEditor.State;
         var target = _targetEditor.State;
         var maxDepth = _maxDepthBox.Value;
         var quickMaxMoves = _quickMaxMovesBox.Value;
+        var pipeline = new SolvePipeline
+        {
+            ShowResult = result => RunOnUi(() => ShowResult(result)),
+            Note = note => RunOnUi(() => _solutionBox.AppendText($"{Environment.NewLine}{note}{Environment.NewLine}")),
+            Log = AppendLog,
+            Progress = progress
+        };
 
         try
         {
-            var precheckDepth = Math.Min(maxDepth, ExactPrecheckDepth);
-            if (precheckDepth > 0)
-            {
-                AppendLog($"Exact precheck started up to depth {precheckDepth}.");
-                var precheckResult = await Task.Run(
-                    () => optimalSolver.Solve(start, target, precheckDepth, progress, AppendLog, solveCancellation.Token));
-                if (precheckResult.Found || solveCancellation.IsCancellationRequested)
-                {
-                    ShowResult(precheckResult);
-                    return;
-                }
-
-                AppendLog("Exact precheck did not find a short solution; fast two-phase solver continues.");
-            }
-
-            var quickResult = await Task.Run(
-                () => twoPhaseSolver.Solve(start, target, quickMaxMoves, progress, AppendLog, solveCancellation.Token));
-            if (!quickResult.Found && !solveCancellation.IsCancellationRequested)
-            {
-                quickResult = await Task.Run(
-                    () => quickSolver.Solve(start, target, quickMaxMoves, progress, AppendLog, solveCancellation.Token));
-            }
-
-            if (quickResult.Found)
-            {
-                ShowResult(quickResult);
-                if (quickResult.Moves.Count == 0) return;
-            }
-
-            if (solveCancellation.IsCancellationRequested)
-            {
-                _solutionBox.AppendText($"{Environment.NewLine}Canceled.{Environment.NewLine}");
-                return;
-            }
-
-            var refinementDepth = quickResult.Found ? Math.Min(maxDepth, quickResult.Moves.Count - 1) : maxDepth;
-            AppendLog($"Exact face-turn search started up to depth {refinementDepth}, with physical center alignment where needed.");
-            var result = await Task.Run(
-                () => optimalSolver.Solve(start, target, refinementDepth, progress, AppendLog, solveCancellation.Token));
-
-            if (solveCancellation.IsCancellationRequested)
-            {
-                ShowResult(result);
-                AppendLog("Exact search canceled; previous solutions remain available.");
-                return;
-            }
-
-            if (result.Found || !quickResult.Found)
-            {
-                ShowResult(result);
-            }
-            else
-            {
-                AppendLog($"Exact search found no shorter solution within depth {refinementDepth}; keeping the fast solution visible.");
-                _solutionBox.AppendText($"{Environment.NewLine}Exact search found no shorter solution within depth {refinementDepth}; keeping the fast solution above.{Environment.NewLine}");
-            }
+            await Task.Run(() => pipeline.Run(start, target, maxDepth, quickMaxMoves, solveCancellation.Token));
         }
         finally
         {
@@ -855,6 +848,11 @@ public partial class Form1 : Form
     private void CopyTargetToStart()
     {
         _startEditor.SetStickerState(_targetEditor.StickerState, _targetEditor.Dimension);
+    }
+
+    private void CopyStartToTarget()
+    {
+        _targetEditor.SetStickerState(_startEditor.StickerState, _startEditor.Dimension);
     }
 
     private void ShowResult(SolverResult result)
@@ -994,6 +992,12 @@ public partial class Form1 : Form
         }
 
         _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {line}{Environment.NewLine}");
+    }
+
+    private void RunOnUi(Action action)
+    {
+        if (InvokeRequired) TryBeginInvoke(action);
+        else action();
     }
 
     private void TryBeginInvoke(Action action)
