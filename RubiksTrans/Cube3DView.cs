@@ -198,6 +198,16 @@ public sealed class Cube3DView : Control
         StartNextQueuedMove();
     }
 
+    /// <summary>Moves the initial yaw/pitch view angles into the orientation quaternion.</summary>
+    private void FoldViewAngles()
+    {
+        if (_yaw == 0 && _pitch == 0) return;
+        var current = Matrix4x4.CreateFromQuaternion(_scanOrientation) *
+            Matrix4x4.CreateRotationY(_yaw) * Matrix4x4.CreateRotationX(_pitch);
+        _scanOrientation = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(current));
+        _yaw = _pitch = 0;
+    }
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
@@ -229,8 +239,13 @@ public sealed class Cube3DView : Control
             _movedDuringDrag = true;
         }
 
-        _yaw += dx * RotationSpeed;
-        _pitch = Math.Clamp(_pitch + dy * RotationSpeed, -1.35f, 1.35f);
+        // Free trackball-style rotation: each drag step turns the cube around the screen axes,
+        // so there is no pitch limit and no gimbal lock at the poles.
+        FoldViewAngles();
+        var delta = Quaternion.Concatenate(
+            Quaternion.CreateFromAxisAngle(Vector3.UnitY, dx * RotationSpeed),
+            Quaternion.CreateFromAxisAngle(Vector3.UnitX, dy * RotationSpeed));
+        _scanOrientation = Quaternion.Normalize(Quaternion.Concatenate(_scanOrientation, delta));
         _lastMouse = e.Location;
         Invalidate();
     }
