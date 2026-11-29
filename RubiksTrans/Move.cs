@@ -91,6 +91,48 @@ public readonly record struct CubeMove(CubeFace Face, int Turns, bool IsWholeCub
         new(CubeFace.B, 1), new(CubeFace.B, 2), new(CubeFace.B, 3)
     ];
 
+    /// <summary>
+    /// Merges and cancels face turns on the same axis that end up next to each other, e.g. where two
+    /// independently searched move sequences meet: "R R2" becomes "R'", "U D U'" becomes "D", and
+    /// "R U U' R" becomes "R2". Turns on one axis commute, so the result is equivalent and never longer.
+    /// Whole-cube rotations are kept as they are and act as barriers.
+    /// </summary>
+    public static List<CubeMove> Simplify(IEnumerable<CubeMove> moves)
+    {
+        var result = new List<CubeMove>();
+        foreach (var move in moves)
+        {
+            if (move.IsWholeCube)
+            {
+                result.Add(move);
+                continue;
+            }
+
+            var merged = false;
+            for (var j = result.Count - 1; j >= 0 && !result[j].IsWholeCube && result[j].Axis == move.Axis; j--)
+            {
+                if (result[j].Face != move.Face) continue;
+                var turns = (result[j].Turns + move.Turns) % 4;
+                if (turns == 0)
+                {
+                    result.RemoveAt(j);
+                    // Removing a move can bring new same-axis neighbours together; normalize them too.
+                    result = Simplify(result);
+                }
+                else
+                {
+                    result[j] = result[j] with { Turns = turns };
+                }
+                merged = true;
+                break;
+            }
+
+            if (!merged) result.Add(move);
+        }
+
+        return result;
+    }
+
     public static IReadOnlyList<CubeMove> Rotations { get; } =
         new[] { CubeFace.R, CubeFace.U, CubeFace.F }
             .SelectMany(face => Enumerable.Range(1, 3).Select(turns => new CubeMove(face, turns, true))).ToArray();

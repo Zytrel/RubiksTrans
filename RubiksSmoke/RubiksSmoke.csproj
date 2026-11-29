@@ -4,6 +4,7 @@
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../RubiksTrans/CubeState.cs" Link="CubeState.cs" />
@@ -14,5 +15,7 @@
     <Compile Include="../RubiksTrans/OptimalSearch.cs" Link="OptimalSearch.cs" />
     <Compile Include="../RubiksTrans/Cube4Model.cs" Link="Cube4Model.cs" />
     <Compile Include="../RubiksTrans/Cube4Solver.cs" Link="Cube4Solver.cs" />
+    <Compile Include="../RubiksTrans/SolvePipeline.cs" Link="SolvePipeline.cs" />
+    <Compile Include="../RubiksTrans/SolverTables.cs" Link="SolverTables.cs" />
   </ItemGroup>
 </Project>
