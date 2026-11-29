@@ -312,7 +312,9 @@ public partial class Form1 : Form
         layout.Controls.Add(_toolbarFlow, 0, 0);
         layout.Controls.Add(_toolbarActions, 1, 0);
         _toolbarCard.Body.Controls.Add(layout);
-        _toolbarCard.SizeChanged += (_, _) => UpdateToolbarHeight();
+        // Re-measure after the resize has been laid out: changing a row height from inside the
+        // table's own layout pass is ignored, which left wrapped fields hidden.
+        _root.SizeChanged += (_, _) => ScheduleToolbarHeightUpdate();
         Shown += (_, _) => UpdateToolbarHeight();
         return _toolbarCard;
     }
@@ -364,7 +366,8 @@ public partial class Form1 : Form
     private void UpdateToolbarHeight()
     {
         if (_toolbarCard is null || _root is null) return;
-        var available = _toolbarCard.ClientSize.Width - _toolbarCard.Padding.Horizontal -
+        var cardWidth = _root.ClientSize.Width - _root.Padding.Horizontal - _toolbarCard.Margin.Horizontal;
+        var available = cardWidth - _toolbarCard.Padding.Horizontal -
                         _toolbarActions.PreferredSize.Width - _toolbarActions.Margin.Horizontal;
         if (available <= 0) return;
 
@@ -375,7 +378,23 @@ public partial class Form1 : Form
         if (Math.Abs(style.Height - height) > 0.5f)
         {
             style.Height = height;
+            _root.PerformLayout();
         }
+
+        _toolbarFlow.PerformLayout();
+    }
+
+    private bool _toolbarUpdatePending;
+
+    private void ScheduleToolbarHeightUpdate()
+    {
+        if (_toolbarUpdatePending || !IsHandleCreated) return;
+        _toolbarUpdatePending = true;
+        BeginInvoke(() =>
+        {
+            _toolbarUpdatePending = false;
+            UpdateToolbarHeight();
+        });
     }
 
     /// <summary>
