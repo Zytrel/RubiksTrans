@@ -234,16 +234,14 @@ internal sealed class Phase2Search(Cube4Tables tables)
 
     private int H(int level)
     {
-        var w16 = Cube4Tables.Rank16[Cube4Tables.CompressNonLr(_s[level, 0])];
-        var y16 = Cube4Tables.Rank16[Cube4Tables.CompressNonLr(_s[level, 1])];
-        var g16 = Cube4Tables.Rank16[Cube4Tables.CompressNonLr(_s[level, 2])];
-        var b16 = Cube4Tables.Rank16[Cube4Tables.CompressNonLr(_s[level, 3])];
+        var w16 = Cube4Tables.CompressNonLr(_s[level, 0]);
+        var y16 = Cube4Tables.CompressNonLr(_s[level, 1]);
+        var g16 = Cube4Tables.CompressNonLr(_s[level, 2]);
         var o8 = Cube4Tables.Rank8[Cube4Tables.CompressLr(_s[level, 4])];
         var parity = (int)_s[level, 6];
-        int h = tables.Phase2UD[((w16 * 1820) + y16) * 2 + parity];
-        h = Math.Max(h, tables.Phase2FB[((g16 * 1820) + b16) * 2 + parity]);
-        h = Math.Max(h, tables.Phase2LU[((o8 * 1820) + w16) * 2 + parity]);
-        return Math.Max(h, tables.Phase2Separation[_s[level, 5]]);
+        int h = Cube4Tables.GetNibble(tables.Phase2Centers, Cube4Tables.Phase2CenterIndex(w16, y16, g16));
+        h = Math.Max(h, tables.Phase2LU[((o8 * 1820) + Cube4Tables.Rank16[w16]) * 2 + parity]);
+        return Math.Max(h, tables.Phase2Separation[(int)(_s[level, 5] * 2) + parity]);
     }
 
     private bool Search(int level, int remaining, int previousKind, CancellationToken token)
@@ -385,6 +383,8 @@ internal sealed class Cube4Tables
     private static readonly uint[] FbCompress = BuildCompress(FbSlots);
 
     public static readonly short[] Rank16 = BuildRank(16, out Unrank16);
+    public static readonly short[] Rank8of16 = BuildRank(16, 8, out Unrank8of16);
+    public static readonly int[] Unrank8of16;
     public static readonly int[] Unrank16;
     public static readonly short[] Rank8 = BuildRank(8, out Unrank8);
     public static readonly int[] Unrank8;
@@ -399,8 +399,8 @@ internal sealed class Cube4Tables
     public static readonly int[][] EdgeGroups = BuildEdgeGroups();
 
     public byte[] Phase1 { get; private set; } = [];
-    public byte[] Phase2UD { get; private set; } = [];
-    public byte[] Phase2FB { get; private set; } = [];
+    /// <summary>Which 8 of the 16 U/F/D/B center slots hold U/D pieces, which 4 of those are W, which 4 of the rest are G.</summary>
+    public uint[] Phase2Centers { get; private set; } = [];
     public byte[] Phase2LU { get; private set; } = [];
     public byte[] Phase2Separation { get; private set; } = [];
     public byte[] Phase3Centers { get; private set; } = [];
@@ -430,6 +430,44 @@ internal sealed class Cube4Tables
     }
 
     public static uint CompressNonLr(uint mask) => Compress(mask, NonLrCompress);
+
+    public const int Phase2CenterEntries = 12_870 * 70 * 70;
+
+    /// <summary>Index into <see cref="Phase2Centers"/> from the 16-slot masks of W, Y and G.</summary>
+    public static int Phase2CenterIndex(uint w16, uint y16, uint g16)
+    {
+        var ud = w16 | y16;
+        var fb = 0xFFFFu & ~ud;
+        return ((Rank8of16[ud] * 70) + Rank8[Pext(w16, ud)]) * 70 + Rank8[Pext(g16, fb)];
+    }
+
+    private static uint Pext(uint value, uint mask)
+    {
+        if (System.Runtime.Intrinsics.X86.Bmi2.IsSupported) return System.Runtime.Intrinsics.X86.Bmi2.ParallelBitExtract(value, mask);
+        uint result = 0;
+        var bit = 0;
+        for (var m = mask; m != 0; m &= m - 1)
+        {
+            if ((value & (m & (~m + 1))) != 0) result |= 1u << bit;
+            bit++;
+        }
+
+        return result;
+    }
+
+    private static uint Pdep(uint value, uint mask)
+    {
+        if (System.Runtime.Intrinsics.X86.Bmi2.IsSupported) return System.Runtime.Intrinsics.X86.Bmi2.ParallelBitDeposit(value, mask);
+        uint result = 0;
+        var bit = 0;
+        for (var m = mask; m != 0; m &= m - 1)
+        {
+            if ((value & (1u << bit)) != 0) result |= m & (~m + 1);
+            bit++;
+        }
+
+        return result;
+    }
     public static uint CompressLr(uint mask) => Compress(mask, LrCompress);
     public static uint CompressUd(uint mask) => Compress(mask, UdCompress);
     public static uint CompressFb(uint mask) => Compress(mask, FbCompress);
@@ -563,13 +601,15 @@ internal sealed class Cube4Tables
         return table;
     }
 
-    private static short[] BuildRank(int bits, out int[] unrank)
+    private static short[] BuildRank(int bits, out int[] unrank) => BuildRank(bits, 4, out unrank);
+
+    private static short[] BuildRank(int bits, int ones, out int[] unrank)
     {
         var rank = Enumerable.Repeat((short)-1, 1 << bits).ToArray();
         var list = new List<int>();
         for (var mask = 0; mask < (1 << bits); mask++)
         {
-            if (System.Numerics.BitOperations.PopCount((uint)mask) != 4) continue;
+            if (System.Numerics.BitOperations.PopCount((uint)mask) != ones) continue;
             rank[mask] = (short)list.Count;
             list.Add(mask);
         }
@@ -621,32 +661,44 @@ internal sealed class Cube4Tables
         var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RubiksTrans", $"cube4-v{CacheVersion}");
         Directory.CreateDirectory(directory);
         var total = Stopwatch.StartNew();
+        foreach (var obsolete in new[] { "phase2-ud.bin", "phase2-fb.bin", "phase2-separation.bin" })
+        {
+            try { File.Delete(Path.Combine(directory, obsolete)); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
 
         Phase1 = LoadOrBuildBytes(directory, "phase1", 1 << 24, log, token, () =>
             Bfs(1 << 24, [(int)(HomeMask(1) | HomeMask(4))], Enumerable.Range(0, Cube4Move.Count).ToArray(),
                 (index, move) => (int)ApplyCenterMask((uint)index, move), token));
 
         var homeW = Rank16[CompressNonLr(HomeMask(0))];
-        var homeY = Rank16[CompressNonLr(HomeMask(3))];
-        var homeG = Rank16[CompressNonLr(HomeMask(2))];
-        var homeB = Rank16[CompressNonLr(HomeMask(5))];
         var homeO = Rank8[CompressLr(HomeMask(4))];
 
-        int PairNext(int index, int move)
-        {
-            var parity = index & 1;
-            var pair = index >> 1;
-            var a = Expand((uint)Unrank16[pair / 1820], NonLrSlots);
-            var b = Expand((uint)Unrank16[pair % 1820], NonLrSlots);
-            a = ApplyCenterMask(a, move);
-            b = ApplyCenterMask(b, move);
-            return ((Rank16[CompressNonLr(a)] * 1820 + Rank16[CompressNonLr(b)]) * 2) + (parity ^ (int)WingParityFlip[move]);
-        }
-
-        Phase2UD = LoadOrBuildBytes(directory, "phase2-ud", 1820 * 1820 * 2, log, token, () =>
-            Bfs(1820 * 1820 * 2, [(homeW * 1820 + homeY) * 2], Phase2Moves, PairNext, token));
-        Phase2FB = LoadOrBuildBytes(directory, "phase2-fb", 1820 * 1820 * 2, log, token, () =>
-            Bfs(1820 * 1820 * 2, [(homeG * 1820 + homeB) * 2], Phase2Moves, PairNext, token));
+        var homeW16 = CompressNonLr(HomeMask(0));
+        var homeY16 = CompressNonLr(HomeMask(3));
+        var homeG16 = CompressNonLr(HomeMask(2));
+        Phase2Centers = LoadOrBuildNibbles(directory, "phase2-centers", Phase2CenterEntries, log, token, () =>
+            NibbleBfs("phase2-centers", Phase2CenterEntries, [Phase2CenterIndex(homeW16, homeY16, homeG16)], Phase2Moves.Length,
+                (index, children) =>
+                {
+                    var gSplit = index % 70;
+                    var wSplit = (index / 70) % 70;
+                    var ud = (uint)Unrank8of16[index / 4900];
+                    var fb = 0xFFFFu & ~ud;
+                    var w16 = Pdep((uint)Unrank8[wSplit], ud);
+                    var g16 = Pdep((uint)Unrank8[gSplit], fb);
+                    var w = Expand(w16, NonLrSlots);
+                    var y = Expand(ud & ~w16, NonLrSlots);
+                    var g = Expand(g16, NonLrSlots);
+                    for (var i = 0; i < Phase2Moves.Length; i++)
+                    {
+                        var move = Phase2Moves[i];
+                        children[i] = Phase2CenterIndex(CompressNonLr(ApplyCenterMask(w, move)),
+                            CompressNonLr(ApplyCenterMask(y, move)), CompressNonLr(ApplyCenterMask(g, move)));
+                    }
+                }, log, token));
         Phase2LU = LoadOrBuildBytes(directory, "phase2-lu", 70 * 1820 * 2, log, token, () =>
             Bfs(70 * 1820 * 2, [(homeO * 1820 + homeW) * 2], Phase2Moves, (index, move) =>
             {
@@ -656,8 +708,9 @@ internal sealed class Cube4Tables
                 var w = ApplyCenterMask(Expand((uint)Unrank16[pair % 1820], NonLrSlots), move);
                 return ((Rank8[CompressLr(o)] * 1820 + Rank16[CompressNonLr(w)]) * 2) + (parity ^ (int)WingParityFlip[move]);
             }, token));
-        Phase2Separation = LoadOrBuildBytes(directory, "phase2-separation", 1 << 24, log, token, () =>
-            Bfs(1 << 24, [(int)HighOrbitMask], Phase2Moves, (index, move) => (int)ApplyWingMask((uint)index, move), token));
+        Phase2Separation = LoadOrBuildBytes(directory, "phase2-separation-parity", 1 << 25, log, token, () =>
+            Bfs(1 << 25, [(int)HighOrbitMask * 2], Phase2Moves,
+                (index, move) => ((int)ApplyWingMask((uint)(index >> 1), move) * 2) + ((index & 1) ^ (int)WingParityFlip[move]), token));
 
         var homeU8 = Rank8[CompressUd(HomeMask(0))];
         var homeF8 = Rank8[CompressFb(HomeMask(2))];
@@ -842,6 +895,46 @@ internal sealed class Cube4Tables
         }
 
         // States deeper than the cap keep an admissible lower bound.
+        for (var index = 0; index < entries; index++)
+            if (GetNibble(table, index) == 15) TrySetNibbleForce(table, index, cap);
+        return table;
+    }
+
+    private delegate void ChildrenOf(int index, Span<int> children);
+
+    /// <summary>Breadth-first search over a dense index space with 4-bit distances, in parallel.</summary>
+    private static uint[] NibbleBfs(string name, int entries, int[] goals, int moveCount, ChildrenOf childrenOf,
+        Action<string>? log, CancellationToken token)
+    {
+        const int cap = 14;
+        var table = new uint[(entries + 7) / 8];
+        Array.Fill(table, uint.MaxValue);
+        foreach (var goal in goals) TrySetNibble(table, goal, 0);
+        for (var depth = 0; depth < cap; depth++)
+        {
+            token.ThrowIfCancellationRequested();
+            long added = 0;
+            var current = depth;
+            Parallel.For(0, 1024, new ParallelOptions { CancellationToken = token }, () => 0L, (chunk, _, local) =>
+            {
+                var from = (int)((long)entries * chunk / 1024);
+                var to = (int)((long)entries * (chunk + 1) / 1024);
+                Span<int> children = stackalloc int[moveCount];
+                for (var index = from; index < to; index++)
+                {
+                    if (GetNibble(table, index) != current) continue;
+                    childrenOf(index, children);
+                    foreach (var child in children)
+                        if (TrySetNibble(table, child, current + 1)) local++;
+                }
+
+                return local;
+            }, local => Interlocked.Add(ref added, local));
+
+            log?.Invoke($"4x4: {name} depth {depth + 1}: {added:N0} states.");
+            if (added == 0) return table;
+        }
+
         for (var index = 0; index < entries; index++)
             if (GetNibble(table, index) == 15) TrySetNibbleForce(table, index, cap);
         return table;
