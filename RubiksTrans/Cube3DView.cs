@@ -57,7 +57,8 @@ public sealed class Cube3DView : Control
     {
         DoubleBuffered = true;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
-        BackColor = Color.FromArgb(235, 239, 244);
+        BackColor = Theme.Viewport;
+        Font = Theme.Small;
         Cursor = Cursors.Hand;
         _animationTimer.Tick += (_, _) => AdvanceAnimation();
         _viewTimer.Tick += (_, _) =>
@@ -265,7 +266,7 @@ public sealed class Cube3DView : Control
     {
         base.OnPaint(e);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.Clear(BackColor);
+        PaintViewport(e.Graphics);
 
         _lastDrawOrder.Clear();
         foreach (var sticker in BuildStickers())
@@ -285,6 +286,29 @@ public sealed class Cube3DView : Control
         }
 
         DrawViewChrome(e.Graphics);
+    }
+
+    private void PaintViewport(Graphics graphics)
+    {
+        graphics.Clear(Parent is null ? BackColor : Theme.ParentBack(this));
+        using var viewport = Theme.RoundedRect(new RectangleF(0, 0, Width - 1, Height - 1), LogicalToDeviceUnits(10));
+        using (var fill = new SolidBrush(BackColor))
+        {
+            graphics.FillPath(fill, viewport);
+        }
+
+        var diameter = Math.Max(1f, Math.Min(Width, Height) * 1.15f);
+        using var glowShape = new GraphicsPath();
+        glowShape.AddEllipse((Width - diameter) / 2f, (Height - diameter) / 2f, diameter, diameter);
+        using var glow = new PathGradientBrush(glowShape)
+        {
+            CenterColor = Color.FromArgb(34, 120, 140, 210),
+            SurroundColors = [Color.FromArgb(0, BackColor)]
+        };
+        var saved = graphics.Save();
+        graphics.SetClip(viewport);
+        graphics.FillPath(glow, glowShape);
+        graphics.Restore(saved);
     }
 
     private bool TryHitSticker(Point location, out int stickerIndex)
@@ -308,7 +332,7 @@ public sealed class Cube3DView : Control
     {
         var color = ApplyBrightness(GetStickerDisplayColor(sticker.Index), sticker.Brightness);
         using var brush = new SolidBrush(color);
-        using var border = new Pen(Color.FromArgb(42, 45, 50), 2f);
+        using var border = new Pen(Color.FromArgb(9, 10, 13), 2.4f) { LineJoin = LineJoin.Round };
         graphics.FillPolygon(brush, sticker.ScreenCorners);
         graphics.DrawPolygon(border, sticker.ScreenCorners);
     }
@@ -318,9 +342,10 @@ public sealed class Cube3DView : Control
         var text = _isEditable
             ? "Drag to rotate  |  Wheel to zoom  |  Click sticker to paint"
             : "Drag to rotate  |  Wheel to zoom";
-        using var font = new Font(Font.FontFamily, 8.5f);
-        using var brush = new SolidBrush(Color.FromArgb(85, 91, 103));
-        graphics.DrawString(text, font, brush, new PointF(8, Height - 22));
+        var margin = LogicalToDeviceUnits(12);
+        TextRenderer.DrawText(graphics, text.Replace("  |  ", "   ·   "), Font,
+            new Rectangle(margin, Height - Font.Height - margin, Math.Max(0, Width - 2 * margin), Font.Height + 2),
+            Theme.TextSubtle, TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
     }
 
     private IEnumerable<ModelSticker> BuildStickers()

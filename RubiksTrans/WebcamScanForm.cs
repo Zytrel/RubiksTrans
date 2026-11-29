@@ -15,10 +15,10 @@ internal sealed class WebcamScanForm : Form
     private readonly Label _status = new() { AutoSize = true };
     private readonly ScanTurnGuide _preview;
     private readonly Cube3DView _scannedCube = new() { Width = 180, Height = 160, IsEditable = false };
-    private readonly Button _capture = new() { Text = "Capture face", AutoSize = true, Enabled = false };
+    private readonly FlatButton _capture = new() { Text = "Capture face", AutoSize = true, Enabled = false, Kind = ButtonKind.Primary };
     private readonly Button _next = new() { Text = "Next face", AutoSize = true };
     private readonly CheckBox _auto = new() { Text = "Auto-capture", AutoSize = true };
-    private readonly Button _apply = new() { Text = "Apply configuration", AutoSize = true };
+    private readonly FlatButton _apply = new() { Text = "Apply configuration", AutoSize = true, Kind = ButtonKind.Primary };
     private readonly Button[] _stickers;
     private readonly Label _capturedFaceLabel = new() { AutoSize = true };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 125 };
@@ -70,7 +70,7 @@ internal sealed class WebcamScanForm : Form
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / dimension));
         }
         foreach (var color in Form1.ColorChoices)
-            _palette.Items.Add(color.Name, null, (_, _) =>
+            _palette.Items.Add(color.Name, CreateSwatchImage(color.Color), (_, _) =>
             {
                 _faces[(int)ReviewPose.Face]![CapturedStickerIndex(_editing)] = color.Code;
                 RefreshReview();
@@ -92,6 +92,16 @@ internal sealed class WebcamScanForm : Form
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
         layout.Controls.Add(Bar(_auto, _capture, _next, _apply, cancel), 0, 3);
         Controls.Add(layout);
+        Theme.ApplyTo(this);
+        _palette.BackColor = Theme.SurfaceAlt;
+        _palette.ForeColor = Theme.Text;
+        _palette.Renderer = Theme.CreateMenuRenderer();
+        foreach (var sticker in _stickers)
+        {
+            sticker.FlatAppearance.MouseOverBackColor = Color.Empty;
+            sticker.FlatAppearance.MouseDownBackColor = Color.Empty;
+            sticker.FlatAppearance.BorderColor = Theme.Background;
+        }
         CancelButton = cancel;
         _step.Items.AddRange(Steps.Select((s, i) => $"{i + 1} of 6 — {s.Name}").ToArray());
         _step.SelectedIndexChanged += (_, _) =>
@@ -143,6 +153,16 @@ internal sealed class WebcamScanForm : Form
         Shown += async (_, _) => await ConnectAsync();
     }
 
+    private static Bitmap CreateSwatchImage(Color color)
+    {
+        var image = new Bitmap(16, 16);
+        using var graphics = Graphics.FromImage(image);
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using var brush = new SolidBrush(color);
+        graphics.FillEllipse(brush, 1, 1, 13, 13);
+        return image;
+    }
+
     private static FlowLayoutPanel Bar(params Control[] controls)
     {
         var bar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
@@ -172,7 +192,8 @@ internal sealed class WebcamScanForm : Form
             button.Enabled = face is not null;
             var color = face?[CapturedStickerIndex(i)];
             button.Text = color?.ToString() ?? "";
-            button.BackColor = color is null ? SystemColors.Control : Form1.ColorChoices.First(c => c.Code == color).Color;
+            button.BackColor = color is null ? Theme.SurfaceAlt : Form1.ColorChoices.First(c => c.Code == color).Color;
+            button.ForeColor = Theme.IsLight(button.BackColor) ? Color.Black : Color.White;
         }
         _next.Enabled = currentCaptured && _step.SelectedIndex < Steps.Length - 1;
         _apply.Enabled = _faces.All(f => f is not null);
