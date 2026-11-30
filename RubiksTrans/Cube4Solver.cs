@@ -25,6 +25,9 @@ public sealed class Cube4ReductionSolver
 {
     private const int Phase1Candidates = 64;
 
+    /// <summary>Whether the pruning tables are already in memory (otherwise the next solve loads or builds them).</summary>
+    public static bool TablesReady => Cube4Tables.IsLoaded;
+
     public Cube4SolverResult Solve(
         Cube4State start, Cube4State target, TimeSpan improveBudget,
         Action<string>? log, CancellationToken cancellationToken,
@@ -702,6 +705,8 @@ internal sealed class Cube4Tables
     public byte[] Phase3Centers { get; private set; } = [];
     /// <summary>Pairing distance of four labeled edges; the same table serves every group.</summary>
     public uint[] Phase3Edges { get; private set; } = [];
+
+    public static bool IsLoaded => Volatile.Read(ref _instance) is not null;
 
     public static Cube4Tables Get(Action<string>? log, CancellationToken token)
     {
