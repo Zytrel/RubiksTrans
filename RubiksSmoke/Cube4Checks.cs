@@ -26,6 +26,23 @@ static class Cube4Checks
             Console.WriteLine("<- keep wing orbits");
             var t = Cube4Tables.Get(null, CancellationToken.None);
             Console.WriteLine($"phase3-centers reachable {t.Phase3Centers.Count(v => v != 255)} of {t.Phase3Centers.Length}");
+            var perU = new int[70]; var perF = new int[70]; var perL = new int[70]; var perP = new int[2];
+            for (var i = 0; i < t.Phase3Centers.Length; i++)
+            {
+                if (t.Phase3Centers[i] == 255) continue;
+                var p = i & 1; var r = i >> 1; perU[r / 4900]++; perF[(r / 70) % 70]++; perL[r % 70]++; perP[p]++;
+            }
+            Console.WriteLine("perU " + string.Join(",", perU.Distinct().OrderBy(x => x)) + " | perF " + string.Join(",", perF.Distinct().OrderBy(x => x)) +
+                              " | perL " + string.Join(",", perL.Distinct().OrderBy(x => x)) + " | perP " + string.Join(",", perP));
+            // For one fixed (f,l) that is reachable, which (u,p) pairs work?
+            for (var i = 0; i < t.Phase3Centers.Length; i++)
+            {
+                if (t.Phase3Centers[i] == 255) continue;
+                var r = i >> 1; var f0 = (r / 70) % 70; var l0 = r % 70;
+                var us = Enumerable.Range(0, 70).SelectMany(u => new[] { 0, 1 }.Where(p => t.Phase3Centers[(((u * 70 + f0) * 70 + l0) * 2) + p] != 255).Select(p => $"{Convert.ToString(Cube4Tables.Unrank8[u], 2).PadLeft(8, '0')}/{p}")).ToArray();
+                Console.WriteLine($"f={f0} l={l0}: {us.Length} (u,p): {string.Join(" ", us.Take(40))}");
+                break;
+            }
             return;
         }
         ModelChecks();
