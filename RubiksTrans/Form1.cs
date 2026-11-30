@@ -50,6 +50,7 @@ public partial class Form1 : Form
     /// <summary>Seconds a 4x4 solve keeps looking for shorter solutions after the first one.</summary>
     private const int Cube4ImproveSeconds = 2;
     private const int Cube4ScrambleLength = 40;
+    private const int MaxAnimated4x4Turns = 4;
 
     private sealed record StepItem(int Run, int Index, string? Move)
     {
@@ -617,7 +618,7 @@ public partial class Form1 : Form
         }
 
         editor.SetStickerState(Cube4State.Solved.Apply(moves).Stickers, 4);
-        _solutionBox.AppendText($"{Environment.NewLine}{label} (4x4, {moves.Count} moves):{Environment.NewLine}{string.Join(' ', moves)}{Environment.NewLine}");
+        _solutionBox.AppendText($"{Environment.NewLine}{Environment.NewLine}{label} (4x4, {moves.Count} moves):{Environment.NewLine}{string.Join(' ', moves)}{Environment.NewLine}");
         AppendLog($"{label} set: {string.Join(' ', moves)}");
     }
 
@@ -930,7 +931,9 @@ public partial class Form1 : Form
     {
         if (index < 0 || index >= _solution4History.Count) return;
         var (run, step) = _solution4History[index];
-        if (!ReferenceEquals(_preview4Run, run) || _previewStepIndex < 0 || step == _previewStepIndex)
+        // Long jumps cross-fade: a 4x4 solution has ~60 moves and turning through them all would take half a minute.
+        if (!ReferenceEquals(_preview4Run, run) || _previewStepIndex < 0 || step == _previewStepIndex ||
+            Math.Abs(step - _previewStepIndex) > MaxAnimated4x4Turns)
         {
             _startEditor.AnimateToStickers(run.States[step].Stickers);
         }
