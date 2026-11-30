@@ -5,6 +5,29 @@ static class Cube4Checks
 {
     public static void Run(string[] args)
     {
+        if (args.Contains("--probe"))
+        {
+            var moves = Cube4Tables.Phase3Moves;
+            var orbit = Enumerable.Repeat(-1, 24).ToArray();
+            var n = 0;
+            for (var s = 0; s < 24; s++)
+            {
+                if (orbit[s] >= 0) continue;
+                var q = new Queue<int>(); q.Enqueue(s); orbit[s] = n;
+                while (q.Count > 0) { var x = q.Dequeue(); foreach (var m in moves) { var y = Cube4Geometry.CenterSlotPerm[m][x]; if (orbit[y] < 0) { orbit[y] = n; q.Enqueue(y); } } }
+                n++;
+            }
+            Console.WriteLine($"G3 center orbits: {n}: {string.Join(",", orbit)}");
+            foreach (var mv in Cube4Move.All)
+            {
+                var keeps = Enumerable.Range(0, 24).All(s => Cube4Geometry.IsHighSlot[s] == Cube4Geometry.IsHighSlot[Cube4Geometry.WingSlotPerm[mv.Index][s]]);
+                if (keeps) Console.Write($"{mv} ");
+            }
+            Console.WriteLine("<- keep wing orbits");
+            var t = Cube4Tables.Get(null, CancellationToken.None);
+            Console.WriteLine($"phase3-centers reachable {t.Phase3Centers.Count(v => v != 255)} of {t.Phase3Centers.Length}");
+            return;
+        }
         ModelChecks();
         var count = ReadInt(args, "--count", 20);
         var budgetMs = ReadInt(args, "--budget-ms", 0);
@@ -78,7 +101,7 @@ static class Cube4Checks
         var random = new Random(4405);
         var lengths = new List<int>();
         var times = new List<double>();
-        var phases = new int[4];
+        double[] phases = [];
         for (var sample = 0; sample < count; sample++)
         {
             var start = RandomScramble(random, 40);
@@ -88,7 +111,8 @@ static class Cube4Checks
             Check(result.Found, $"Sample {sample} failed: {result.Message}");
             Check(start.Apply(result.Moves) == Cube4State.Solved, $"Sample {sample} does not solve the cube.");
             lengths.Add(result.Moves.Count);
-            for (var i = 0; i < 4; i++) phases[i] += result.PhaseLengths[i];
+            if (phases.Length < result.PhaseLengths.Count) Array.Resize(ref phases, result.PhaseLengths.Count);
+            for (var i = 0; i < result.PhaseLengths.Count; i++) phases[i] += result.PhaseLengths[i];
         }
 
         times.Sort();

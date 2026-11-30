@@ -85,23 +85,16 @@ public sealed class Cube4ReductionSolver
         foreach (var phase1 in new Phase1Search(tables).Solutions(state, Phase1Candidates, token))
         {
             tried++;
-            var after1 = state.Apply(phase1);
-            var phase2 = new Phase2Search(tables).Solve(after1, token);
-            if (phase2 is null) continue;
-            var after2 = after1.Apply(phase2);
-            var phase3 = new Phase3Search(tables).Solve(after2, token);
-            if (phase3 is null) continue;
-            var after3 = after2.Apply(phase3);
-            var phase4 = SolvePseudo3x3(after3, token);
-            if (phase4 is null) continue;
+            var stages = SolveAfterPhase1(tables, state, phase1, token);
+            if (stages is null) continue;
 
-            var total = Simplify(phase1.Concat(phase2).Concat(phase3).Concat(phase4));
+            var total = Simplify(stages.SelectMany(s => s));
             if (best is null || total.Count < best.Value.Moves.Count)
             {
-                best = (total, [phase1.Count, phase2.Count, phase3.Count, phase4.Count]);
+                best = (total, stages.Select(s => s.Count).ToArray());
                 if (!haveFirst) { firstAt = stopwatch.Elapsed; haveFirst = true; }
                 log?.Invoke($"4x4: {total.Count} moves after {stopwatch.Elapsed.TotalMilliseconds:F0} ms " +
-                            $"(phases {phase1.Count}/{phase2.Count}/{phase3.Count}/{phase4.Count}, candidate {tried}).");
+                            $"(phases {string.Join("/", stages.Select(s => s.Count))}, candidate {tried}).");
                 improved?.Invoke(total);
             }
 
@@ -109,6 +102,60 @@ public sealed class Cube4ReductionSolver
         }
 
         return best;
+    }
+
+    internal static double Phase2Weight = ReadTuning("RT4_W2", 1.0);
+    internal static double Phase3Weight = ReadTuning("RT4_W3", 1.0);
+    internal static long NodeLimit = (long)ReadTuning("RT4_NODES", 20_000_000);
+    internal static bool CentersFirst = ReadTuning("RT4_P3A", 0) != 0;
+    internal static bool CentersAlways = ReadTuning("RT4_CALL", 0) != 0;
+    internal static bool SumHeuristic =ReadTuning("RT4_SUM", 0) != 0;
+    internal static bool Verbose =ReadTuning("RT4_VERBOSE", 0) != 0;
+
+    private static double ReadTuning(string name, double fallback) =>
+        double.TryParse(Environment.GetEnvironmentVariable(name), System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : fallback;
+
+    /// <summary>Phases 2 to 4 after a phase 1 candidate; null when a stage gives up.</summary>
+    private static List<IReadOnlyList<Cube4Move>>? SolveAfterPhase1(
+        Cube4Tables tables, Cube4State state, IReadOnlyList<Cube4Move> phase1, CancellationToken token)
+    {
+        var stages = new List<IReadOnlyList<Cube4Move>> { phase1 };
+        var current = state.Apply(phase1);
+        bool Run(IReadOnlyList<Cube4Move>? moves, string name, long nodes, Stopwatch sw)
+        {
+            if (Verbose) Console.WriteLine($"    {name}: {(moves is null ? "gave up" : moves.Count + " moves")}, {nodes:N0} nodes, {sw.ElapsedMilliseconds} ms");
+            if (moves is null) return false;
+            stages.Add(moves);
+            current = current.Apply(moves);
+            return true;
+        }
+
+        var timer = Stopwatch.StartNew();
+        var p2 = new Phase2Search(tables, Phase2Weight, NodeLimit);
+        if (!Run(p2.Solve(current, token), "phase 2", p2.Nodes, timer)) return null;
+
+        if (CentersFirst)
+        {
+            timer.Restart();
+            var c = new Phase3Search(tables, [], true, 1, NodeLimit);
+            if (!Run(c.Solve(current, token), "phase 3 centers", c.Nodes, timer)) return null;
+        }
+
+        // Pair the easiest edge group first and the hardest last, together with the centers.
+        var distances = Phase3Search.GroupDistances(tables, current);
+        var order = Enumerable.Range(0, distances.Length).OrderBy(g => distances[g]).ToArray();
+        for (var stage = 1; stage <= order.Length; stage++)
+        {
+            var last = stage == order.Length;
+            timer.Restart();
+            var search = new Phase3Search(tables, order[..stage], last || CentersAlways, last ? Phase3Weight : 1, NodeLimit);
+            if (!Run(search.Solve(current, token), $"phase 3 stage {stage}", search.Nodes, timer)) return null;
+        }
+
+        var p4 = SolvePseudo3x3(current, token);
+        if (p4 is null) return null;
+        stages.Add(p4);
+        return stages;
     }
 
     private static IReadOnlyList<Cube4Move>? SolvePseudo3x3(Cube4State state, CancellationToken token)
@@ -203,65 +250,74 @@ internal sealed class Phase1Search(Cube4Tables tables)
 }
 
 /// <summary>
-/// Phase 2: all centers solved, every wing in its own orbit, even wing permutation (no OLL parity).
-/// Moves keep L/R centers on L/R: U D F B R L, Rw Lw, Uw2 Dw2 Fw2 Bw2.
+/// Phase 2: the U/D centers onto the U/D axis (so F/B centers onto F/B), every wing in its own orbit,
+/// even wing permutation (no OLL parity). Moves keep L/R centers on L/R: U D F B R L, Rw Lw, Uw2 Dw2 Fw2 Bw2.
 /// </summary>
-internal sealed class Phase2Search(Cube4Tables tables)
+internal sealed class Phase2Search(Cube4Tables tables, double weight, long nodeLimit)
 {
-    private const int MaxDepth = 22;
+    private const int MaxDepth = 24;
     private readonly int[] _path = new int[MaxDepth + 1];
-    // Per level: masks W, Y, G, B(lue), O, high-type wings, wing parity.
-    private readonly uint[,] _s = new uint[MaxDepth + 2, 7];
+    // Per level: U/D-colored center mask, high-type wing mask, wing parity.
+    private readonly uint[,] _s = new uint[MaxDepth + 2, 4];
     private long _nodes;
+    private int _found;
+
+    public long Nodes => _nodes;
 
     public IReadOnlyList<Cube4Move>? Solve(Cube4State state, CancellationToken token)
     {
         var masks = Cube4Tables.CenterColorMasks(state);
         state.TryReadWings(out var pieces, out _);
-        _s[0, 0] = masks[0];
-        _s[0, 1] = masks[3];
-        _s[0, 2] = masks[2];
-        _s[0, 3] = masks[5];
-        _s[0, 4] = masks[4];
-        _s[0, 5] = Cube4Tables.HighTypeMask(pieces);
-        _s[0, 6] = (uint)Cube4Tables.Parity(pieces);
-        for (var depth = H(0); depth <= MaxDepth; depth++)
+        _s[0, 0] = masks[0] | masks[3];
+        _s[0, 1] = Cube4Tables.HighTypeMask(pieces);
+        _s[0, 2] = (uint)Cube4Tables.Parity(pieces);
+        _s[0, 3] = masks[4];
+        _start = state;
+        for (var depth = (int)Math.Ceiling(H(0) * weight); depth <= MaxDepth && _nodes <= nodeLimit; depth++)
             if (Search(0, depth, -1, token)) return _path.Take(_found).Select(i => Cube4Move.All[i]).ToArray();
         return null;
     }
 
-    private int _found;
+    private Cube4State _start = Cube4State.Solved;
+
+    /// <summary>
+    /// Inside the phase 3 group the center arrangement and the PLL parity are linked, so only
+    /// phase 2 end states whose centers phase 3 can still solve are accepted.
+    /// </summary>
+    private bool Phase3CanFinish(int level)
+    {
+        var state = _start.Apply(_path.Take(level).Select(i => Cube4Move.All[i]));
+        return Phase3Search.CentersDistance(tables, state) < 255;
+    }
 
     private int H(int level)
     {
-        var w16 = Cube4Tables.CompressNonLr(_s[level, 0]);
-        var y16 = Cube4Tables.CompressNonLr(_s[level, 1]);
-        var g16 = Cube4Tables.CompressNonLr(_s[level, 2]);
-        var o8 = Cube4Tables.Rank8[Cube4Tables.CompressLr(_s[level, 4])];
-        var parity = (int)_s[level, 6];
-        int h = Cube4Tables.GetNibble(tables.Phase2Centers, Cube4Tables.Phase2CenterIndex(w16, y16, g16));
-        h = Math.Max(h, tables.Phase2LU[((o8 * 1820) + Cube4Tables.Rank16[w16]) * 2 + parity]);
-        return Math.Max(h, tables.Phase2Separation[(int)(_s[level, 5] * 2) + parity]);
+        var parity = (int)_s[level, 2];
+        int h = tables.Phase2UdAxis[Cube4Tables.Phase2UdLrIndex(Cube4Tables.CompressNonLr(_s[level, 0]), Cube4Tables.CompressLr(_s[level, 3]), parity)];
+        return Math.Max(h, tables.Phase2Separation[(int)(_s[level, 1] * 2) + parity]);
     }
 
     private bool Search(int level, int remaining, int previousKind, CancellationToken token)
     {
         if ((++_nodes & 0xFFFF) == 0) token.ThrowIfCancellationRequested();
+        if (_nodes > nodeLimit) return false;
         var h = H(level);
-        if (h > remaining) return false;
-        if (h == 0)
+        if (h * weight > remaining) return false;
+        if (h == 0 && Phase3CanFinish(level))
         {
             _found = level;
             return true;
         }
 
+        if (remaining == 0) return false;
         foreach (var index in Cube4Tables.Phase2Moves)
         {
             var move = Cube4Move.All[index];
             if (!Cube4ReductionSolver.Allowed(previousKind, move)) continue;
-            for (var i = 0; i < 5; i++) _s[level + 1, i] = Cube4Tables.ApplyCenterMask(_s[level, i], index);
-            _s[level + 1, 5] = Cube4Tables.ApplyWingMask(_s[level, 5], index);
-            _s[level + 1, 6] = _s[level, 6] ^ Cube4Tables.WingParityFlip[index];
+            _s[level + 1, 0] = Cube4Tables.ApplyCenterMask(_s[level, 0], index);
+            _s[level + 1, 1] = Cube4Tables.ApplyWingMask(_s[level, 1], index);
+            _s[level + 1, 2] = _s[level, 2] ^ Cube4Tables.WingParityFlip[index];
+            _s[level + 1, 3] = Cube4Tables.ApplyCenterMask(_s[level, 3], index);
             _path[level] = index;
             if (Search(level + 1, remaining - 1, move.Kind, token)) return true;
         }
@@ -271,12 +327,13 @@ internal sealed class Phase2Search(Cube4Tables tables)
 }
 
 /// <summary>
-/// Phase 3: all edges paired, centers solved, no PLL parity.
-/// Moves keep the wing orbits and even wing parity: U D F B, R2 L2, Uw2 Dw2 Rw2 Lw2 Fw2 Bw2.
+/// Phase 3 stages inside &lt;U, D, F, B, R2, L2, Uw2, Dw2, Rw2, Lw2, Fw2, Bw2&gt;, which keeps the wing orbits,
+/// the wing parity and the center axes. A stage pairs the given edge groups and, optionally, also solves
+/// the centers with even PLL parity.
 /// </summary>
-internal sealed class Phase3Search(Cube4Tables tables)
+internal sealed class Phase3Search(Cube4Tables tables, int[] groups, bool centers, double weight, long nodeLimit)
 {
-    private const int MaxDepth = 24;
+    private const int MaxDepth = 30;
     private readonly int[] _path = new int[MaxDepth + 1];
     // Per level: masks W, G, O, PLL parity.
     private readonly uint[,] _c = new uint[MaxDepth + 2, 4];
@@ -285,7 +342,26 @@ internal sealed class Phase3Search(Cube4Tables tables)
     private long _nodes;
     private int _found;
 
-    public IReadOnlyList<Cube4Move>? Solve(Cube4State state, CancellationToken token)
+    public long Nodes => _nodes;
+
+    /// <summary>Pairing distance of each edge group on its own.</summary>
+    public static int[] GroupDistances(Cube4Tables tables, Cube4State state)
+    {
+        var search = new Phase3Search(tables, [], false, 1, 0);
+        search.Load(state);
+        return Enumerable.Range(0, Cube4Tables.EdgeGroups.Length)
+            .Select(g => Cube4Tables.GetNibble(tables.Phase3Edges, search.EdgeIndex(0, g))).ToArray();
+    }
+
+    /// <summary>Distance to solved centers with even PLL parity inside the phase 3 group (255 = impossible).</summary>
+    public static int CentersDistance(Cube4Tables tables, Cube4State state)
+    {
+        var search = new Phase3Search(tables, [], true, 1, 0);
+        search.Load(state);
+        return search.H(0);
+    }
+
+    private void Load(Cube4State state)
     {
         var masks = Cube4Tables.CenterColorMasks(state);
         state.TryReadWings(out var pieces, out _);
@@ -295,24 +371,32 @@ internal sealed class Phase3Search(Cube4Tables tables)
         _c[0, 2] = masks[4];
         _c[0, 3] = (uint)(Cube4Tables.Parity(corners) ^ Cube4Tables.HighWingParity(pieces));
         for (var slot = 0; slot < 24; slot++) _w[0, pieces[slot]] = slot;
-        for (var depth = H(0); depth <= MaxDepth; depth++)
+    }
+
+    public IReadOnlyList<Cube4Move>? Solve(Cube4State state, CancellationToken token)
+    {
+        Load(state);
+        for (var depth = (int)Math.Ceiling(H(0) * weight); depth <= MaxDepth && _nodes <= nodeLimit; depth++)
             if (Search(0, depth, -1, token)) return _path.Take(_found).Select(i => Cube4Move.All[i]).ToArray();
         return null;
     }
 
     private int H(int level)
     {
-        var u = Cube4Tables.Rank8[Cube4Tables.CompressUd(_c[level, 0])];
-        var f = Cube4Tables.Rank8[Cube4Tables.CompressFb(_c[level, 1])];
-        var l = Cube4Tables.Rank8[Cube4Tables.CompressLr(_c[level, 2])];
-        int h = tables.Phase3Centers[((((u * 70) + f) * 70) + l) * 2 + (int)_c[level, 3]];
-        for (var g = 0; g < Cube4Tables.EdgeGroups.Length; g++)
+        var h = 0;
+        if (centers)
         {
-            if (h >= 15) break;
-            h = Math.Max(h, Cube4Tables.GetNibble(tables.Phase3Edges, EdgeIndex(level, g)));
+            var u = Cube4Tables.Rank8[Cube4Tables.CompressUd(_c[level, 0])];
+            var f = Cube4Tables.Rank8[Cube4Tables.CompressFb(_c[level, 1])];
+            var l = Cube4Tables.Rank8[Cube4Tables.CompressLr(_c[level, 2])];
+            h = tables.Phase3Centers[((((u * 70) + f) * 70) + l) * 2 + (int)_c[level, 3]];
         }
 
-        return h;
+        var e = 0;
+        foreach (var g in groups)
+            e = Math.Max(e, Cube4Tables.GetNibble(tables.Phase3Edges, EdgeIndex(level, g)));
+        if (h == 255) return 255;
+        return Cube4ReductionSolver.SumHeuristic && weight > 1 ? h + e : Math.Max(h, e);
     }
 
     private int EdgeIndex(int level, int group)
@@ -331,14 +415,16 @@ internal sealed class Phase3Search(Cube4Tables tables)
     private bool Search(int level, int remaining, int previousKind, CancellationToken token)
     {
         if ((++_nodes & 0xFFFF) == 0) token.ThrowIfCancellationRequested();
+        if (_nodes > nodeLimit) return false;
         var h = H(level);
-        if (h > remaining) return false;
+        if (h * weight > remaining) return false;
         if (h == 0)
         {
             _found = level;
             return true;
         }
 
+        if (remaining == 0) return false;
         foreach (var index in Cube4Tables.Phase3Moves)
         {
             var move = Cube4Move.All[index];
@@ -399,9 +485,11 @@ internal sealed class Cube4Tables
     public static readonly int[][] EdgeGroups = BuildEdgeGroups();
 
     public byte[] Phase1 { get; private set; } = [];
-    /// <summary>Which 8 of the 16 U/F/D/B center slots hold U/D pieces, which 4 of those are W, which 4 of the rest are G.</summary>
-    public uint[] Phase2Centers { get; private set; } = [];
-    public byte[] Phase2LU { get; private set; } = [];
+    /// <summary>Which 8 of the 16 U/F/D/B center slots hold U/D pieces, times wing parity.</summary>
+    public byte[] Phase2UdAxis { get; private set; } = [];
+    public const int Phase2UdLrEntries = 12_870 * 70 * 2;
+
+    public static int Phase2UdLrIndex(uint ud16, uint o8, int parity) => (((Rank8of16[ud16] * 70) + Rank8[o8]) * 2) + parity;
     public byte[] Phase2Separation { get; private set; } = [];
     public byte[] Phase3Centers { get; private set; } = [];
     /// <summary>Pairing distance of four labeled edges; the same table serves every group.</summary>
@@ -661,7 +749,7 @@ internal sealed class Cube4Tables
         var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RubiksTrans", $"cube4-v{CacheVersion}");
         Directory.CreateDirectory(directory);
         var total = Stopwatch.StartNew();
-        foreach (var obsolete in new[] { "phase2-ud.bin", "phase2-fb.bin", "phase2-separation.bin" })
+        foreach (var obsolete in new[] { "phase2-ud.bin", "phase2-fb.bin", "phase2-separation.bin", "phase2-centers.bin", "phase2-lu.bin", "phase2-udaxis.bin" })
         {
             try { File.Delete(Path.Combine(directory, obsolete)); }
             catch (IOException) { }
@@ -673,40 +761,16 @@ internal sealed class Cube4Tables
             Bfs(1 << 24, [(int)(HomeMask(1) | HomeMask(4))], Enumerable.Range(0, Cube4Move.Count).ToArray(),
                 (index, move) => (int)ApplyCenterMask((uint)index, move), token));
 
-        var homeW = Rank16[CompressNonLr(HomeMask(0))];
-        var homeO = Rank8[CompressLr(HomeMask(4))];
-
-        var homeW16 = CompressNonLr(HomeMask(0));
-        var homeY16 = CompressNonLr(HomeMask(3));
-        var homeG16 = CompressNonLr(HomeMask(2));
-        Phase2Centers = LoadOrBuildNibbles(directory, "phase2-centers", Phase2CenterEntries, log, token, () =>
-            NibbleBfs("phase2-centers", Phase2CenterEntries, [Phase2CenterIndex(homeW16, homeY16, homeG16)], Phase2Moves.Length,
-                (index, children) =>
-                {
-                    var gSplit = index % 70;
-                    var wSplit = (index / 70) % 70;
-                    var ud = (uint)Unrank8of16[index / 4900];
-                    var fb = 0xFFFFu & ~ud;
-                    var w16 = Pdep((uint)Unrank8[wSplit], ud);
-                    var g16 = Pdep((uint)Unrank8[gSplit], fb);
-                    var w = Expand(w16, NonLrSlots);
-                    var y = Expand(ud & ~w16, NonLrSlots);
-                    var g = Expand(g16, NonLrSlots);
-                    for (var i = 0; i < Phase2Moves.Length; i++)
-                    {
-                        var move = Phase2Moves[i];
-                        children[i] = Phase2CenterIndex(CompressNonLr(ApplyCenterMask(w, move)),
-                            CompressNonLr(ApplyCenterMask(y, move)), CompressNonLr(ApplyCenterMask(g, move)));
-                    }
-                }, log, token));
-        Phase2LU = LoadOrBuildBytes(directory, "phase2-lu", 70 * 1820 * 2, log, token, () =>
-            Bfs(70 * 1820 * 2, [(homeO * 1820 + homeW) * 2], Phase2Moves, (index, move) =>
+        // Goal: U/D centers on the U/D axis, even wing parity, and the orange centers split 2:2 between the
+        // two L/R center orbits of the phase 3 group (slots 4,7,16,19 versus 5,6,17,18).
+        var homeUd = Rank8of16[CompressNonLr(HomeMask(0) | HomeMask(3))];
+        var balancedO = Enumerable.Range(0, 70).Where(r => System.Numerics.BitOperations.PopCount((uint)Unrank8[r] & 0x99u) == 2);
+        Phase2UdAxis = LoadOrBuildBytes(directory, "phase2-ud-lr", Phase2UdLrEntries, log, token, () =>
+            Bfs(Phase2UdLrEntries, balancedO.Select(o => ((homeUd * 70) + o) * 2).ToArray(), Phase2Moves, (index, move) =>
             {
-                var parity = index & 1;
-                var pair = index >> 1;
-                var o = ApplyCenterMask(Expand((uint)Unrank8[pair / 1820], LrSlots), move);
-                var w = ApplyCenterMask(Expand((uint)Unrank16[pair % 1820], NonLrSlots), move);
-                return ((Rank8[CompressLr(o)] * 1820 + Rank16[CompressNonLr(w)]) * 2) + (parity ^ (int)WingParityFlip[move]);
+                var ud = ApplyCenterMask(Expand((uint)Unrank8of16[index / 140], NonLrSlots), move);
+                var o = ApplyCenterMask(Expand((uint)Unrank8[(index >> 1) % 70], LrSlots), move);
+                return Phase2UdLrIndex(CompressNonLr(ud), CompressLr(o), (index & 1) ^ (int)WingParityFlip[move]);
             }, token));
         Phase2Separation = LoadOrBuildBytes(directory, "phase2-separation-parity", 1 << 25, log, token, () =>
             Bfs(1 << 25, [(int)HighOrbitMask * 2], Phase2Moves,
