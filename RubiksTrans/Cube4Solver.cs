@@ -12,10 +12,12 @@ public sealed record Cube4SolverResult(
 
 /// <summary>
 /// 4x4 reduction solver in outer block turn metric:
-/// phase 1 puts the L/R centers on L/R, phase 2 solves all centers, separates the
-/// wings into their two orbits and removes OLL parity, phase 3 pairs all edges with
-/// solved centers and no PLL parity, phase 4 solves the resulting pseudo-3x3 with
-/// the existing two-phase solver. Each 4x4 phase is IDA* with cached pruning tables.
+/// phase 1 puts the L/R centers on L/R; phase 2 puts the U/D centers on U/D, separates the wings
+/// into their two orbits, removes OLL parity and leaves the orange centers in one of the 12 L/R
+/// arrangements the phase 3 group can solve; phase 3 (inside &lt;U, D, F, B, R2, L2, wide halves&gt;)
+/// pairs the three edge groups one after another and solves the centers with no PLL parity;
+/// phase 4 solves the resulting pseudo-3x3 with the existing two-phase solver.
+/// Each 4x4 phase is IDA* with cached pruning tables and a node limit per phase 1 candidate.
 /// </summary>
 public sealed class Cube4ReductionSolver
 {
@@ -110,17 +112,15 @@ public sealed class Cube4ReductionSolver
         return best;
     }
 
-    internal static double Phase2Weight = ReadTuning("RT4_W2", 1.0);
-    internal static double Phase3Weight = ReadTuning("RT4_W3", 1.0);
-    internal static long NodeLimit = (long)ReadTuning("RT4_NODES", 2_000_000);
-    internal static bool CentersFirst = ReadTuning("RT4_P3A", 0) != 0;
-    internal static int Slack1 = (int)ReadTuning("RT4_SLACK1", 5);
-    internal static int Slack2 = (int)ReadTuning("RT4_SLACK2", 2);
-    internal static bool SumHeuristic =ReadTuning("RT4_SUM", 0) != 0;
-    internal static bool Verbose =ReadTuning("RT4_VERBOSE", 0) != 0;
-
-    private static double ReadTuning(string name, double fallback) =>
-        double.TryParse(Environment.GetEnvironmentVariable(name), System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : fallback;
+    // Measured on random scrambles: inflating the heuristics (weighted IDA*, summed components) did not help,
+    // so all searches stay admissible (weight 1).
+    private const double Phase2Weight = 1.0;
+    private const double Phase3Weight = 1.0;
+    /// <summary>Nodes per IDA* stage before a phase 1 candidate is given up (about 0.1 s).</summary>
+    private const long NodeLimit = 1_000_000;
+    /// <summary>How far the centers may be from solved after phase 3 stages 1 and 2.</summary>
+    private const int Slack1 = 5;
+    private const int Slack2 = 2;
 
     /// <summary>Phases 2 to 4 after a phase 1 candidate; null when a stage gives up.</summary>
     private static List<IReadOnlyList<Cube4Move>>? SolveAfterPhase1(
@@ -128,37 +128,41 @@ public sealed class Cube4ReductionSolver
     {
         var stages = new List<IReadOnlyList<Cube4Move>> { phase1 };
         var current = state.Apply(phase1);
-        bool Run(IReadOnlyList<Cube4Move>? moves, string name, long nodes, Stopwatch sw)
+        bool Run(IReadOnlyList<Cube4Move>? moves)
         {
-            if (Verbose) Console.WriteLine($"    {name}: {(moves is null ? "gave up" : moves.Count + " moves")}, {nodes:N0} nodes, {sw.ElapsedMilliseconds} ms");
             if (moves is null) return false;
             stages.Add(moves);
             current = current.Apply(moves);
             return true;
         }
 
-        var timer = Stopwatch.StartNew();
-        var p2 = new Phase2Search(tables, Phase2Weight, nodeLimit);
-        if (!Run(p2.Solve(current, token), "phase 2", p2.Nodes, timer)) return null;
+        if (!Run(new Phase2Search(tables, Phase2Weight, nodeLimit).Solve(current, token))) return null;
 
-        if (CentersFirst)
-        {
-            timer.Restart();
-            var c = new Phase3Search(tables, [], 0, 1, nodeLimit);
-            if (!Run(c.Solve(current, token), "phase 3 centers", c.Nodes, timer)) return null;
-        }
-
-        // Pair the easiest edge group first and the hardest last, together with the centers.
+        // Pair the edge groups one after another; the centers may drift by a bounded distance until the
+        // last stage, which also solves them. The last stage is the hard one, so each group gets a turn
+        // at being last (hardest first) before this phase 1 candidate is given up.
         var distances = Phase3Search.GroupDistances(tables, current);
-        var order = Enumerable.Range(0, distances.Length).OrderBy(g => distances[g]).ToArray();
-        for (var stage = 1; stage <= order.Length; stage++)
+        var afterPhase2 = current;
+        var stagesBefore = stages.Count;
+        var paired = false;
+        foreach (var lastGroup in Enumerable.Range(0, distances.Length).OrderByDescending(g => distances[g]))
         {
-            var last = stage == order.Length;
-            timer.Restart();
-            var slack = last ? 0 : stage == 1 ? Slack1 : Slack2;
-            var search = new Phase3Search(tables, order[..stage], slack, last ? Phase3Weight : 1, nodeLimit);
-            if (!Run(search.Solve(current, token), $"phase 3 stage {stage}", search.Nodes, timer)) return null;
+            var order = Enumerable.Range(0, distances.Length).Where(g => g != lastGroup).OrderBy(g => distances[g]).Append(lastGroup).ToArray();
+            current = afterPhase2;
+            stages.RemoveRange(stagesBefore, stages.Count - stagesBefore);
+            paired = true;
+            for (var stage = 1; stage <= order.Length && paired; stage++)
+            {
+                var last = stage == order.Length;
+                var slack = last ? 0 : stage == 1 ? Slack1 : Slack2;
+                var search = new Phase3Search(tables, order[..stage], slack, last ? Phase3Weight : 1, last ? nodeLimit / 2 : nodeLimit);
+                paired = Run(search.Solve(current, token));
+            }
+
+            if (paired) break;
         }
+
+        if (!paired) return null;
 
         var p4 = SolvePseudo3x3(current, token);
         if (p4 is null) return null;

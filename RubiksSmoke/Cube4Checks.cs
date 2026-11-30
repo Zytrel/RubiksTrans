@@ -5,46 +5,6 @@ static class Cube4Checks
 {
     public static void Run(string[] args)
     {
-        if (args.Contains("--probe"))
-        {
-            var moves = Cube4Tables.Phase3Moves;
-            var orbit = Enumerable.Repeat(-1, 24).ToArray();
-            var n = 0;
-            for (var s = 0; s < 24; s++)
-            {
-                if (orbit[s] >= 0) continue;
-                var q = new Queue<int>(); q.Enqueue(s); orbit[s] = n;
-                while (q.Count > 0) { var x = q.Dequeue(); foreach (var m in moves) { var y = Cube4Geometry.CenterSlotPerm[m][x]; if (orbit[y] < 0) { orbit[y] = n; q.Enqueue(y); } } }
-                n++;
-            }
-            Console.WriteLine($"G3 center orbits: {n}: {string.Join(",", orbit)}");
-            foreach (var mv in Cube4Move.All)
-            {
-                var keeps = Enumerable.Range(0, 24).All(s => Cube4Geometry.IsHighSlot[s] == Cube4Geometry.IsHighSlot[Cube4Geometry.WingSlotPerm[mv.Index][s]]);
-                if (keeps) Console.Write($"{mv} ");
-            }
-            Console.WriteLine("<- keep wing orbits");
-            var t = Cube4Tables.Get(null, CancellationToken.None);
-            Console.WriteLine($"phase3-centers reachable {t.Phase3Centers.Count(v => v != 255)} of {t.Phase3Centers.Length}");
-            var perU = new int[70]; var perF = new int[70]; var perL = new int[70]; var perP = new int[2];
-            for (var i = 0; i < t.Phase3Centers.Length; i++)
-            {
-                if (t.Phase3Centers[i] == 255) continue;
-                var p = i & 1; var r = i >> 1; perU[r / 4900]++; perF[(r / 70) % 70]++; perL[r % 70]++; perP[p]++;
-            }
-            Console.WriteLine("perU " + string.Join(",", perU.Distinct().OrderBy(x => x)) + " | perF " + string.Join(",", perF.Distinct().OrderBy(x => x)) +
-                              " | perL " + string.Join(",", perL.Distinct().OrderBy(x => x)) + " | perP " + string.Join(",", perP));
-            // For one fixed (f,l) that is reachable, which (u,p) pairs work?
-            for (var i = 0; i < t.Phase3Centers.Length; i++)
-            {
-                if (t.Phase3Centers[i] == 255) continue;
-                var r = i >> 1; var f0 = (r / 70) % 70; var l0 = r % 70;
-                var us = Enumerable.Range(0, 70).SelectMany(u => new[] { 0, 1 }.Where(p => t.Phase3Centers[(((u * 70 + f0) * 70 + l0) * 2) + p] != 255).Select(p => $"{Convert.ToString(Cube4Tables.Unrank8[u], 2).PadLeft(8, '0')}/{p}")).ToArray();
-                Console.WriteLine($"f={f0} l={l0}: {us.Length} (u,p): {string.Join(" ", us.Take(40))}");
-                break;
-            }
-            return;
-        }
         ModelChecks();
         var count = ReadInt(args, "--count", 20);
         var budgetMs = ReadInt(args, "--budget-ms", 0);
