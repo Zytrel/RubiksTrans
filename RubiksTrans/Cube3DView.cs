@@ -34,10 +34,10 @@ public sealed class Cube3DView : Control
     private char[]? _animationTarget;
     private DateTime _animationStartedAt;
     private double _animationProgress = 1;
-    private Queue<CubeMove>? _queuedMoves;
+    private Queue<ViewTurn>? _queuedMoves;
     private char[]? _turnStart;
     private char[]? _turnTarget;
-    private CubeMove? _turnMove;
+    private ViewTurn? _turnMove;
     private DateTime _turnStartedAt;
     private double _turnProgress = 1;
     private Point _lastMouse;
@@ -194,8 +194,39 @@ public sealed class Cube3DView : Control
             _stickers[i] = start.Stickers[i];
         }
 
-        _queuedMoves = new Queue<CubeMove>(moves);
+        _queuedMoves = new Queue<ViewTurn>(moves.Select(ViewTurn.From3x3));
         StartNextQueuedMove();
+    }
+
+    /// <summary>Animates 4x4 moves (outer layer or two-layer wide turns) from the given start state.</summary>
+    public void AnimateMoves(Cube4State start, IReadOnlyList<Cube4Move> moves)
+    {
+        StopAllAnimations(commitTarget: false, raiseStateChanged: false);
+        _size = 4;
+        _stickers = start.Stickers.ToCharArray();
+        _queuedMoves = new Queue<ViewTurn>(moves.Select(ViewTurn.From4x4));
+        StartNextQueuedMove();
+    }
+
+    /// <summary>Cross-fades the stickers to the given state of the current cube size.</summary>
+    public void AnimateToStickers(string stickers)
+    {
+        if (stickers.Length != _stickers.Length) throw new ArgumentException("Sticker count does not match the cube size.", nameof(stickers));
+        StopTurnAnimation(commitTarget: true, raiseStateChanged: false);
+        _queuedMoves = null;
+        if (StickerState == stickers)
+        {
+            Invalidate();
+            return;
+        }
+
+        _animationStart = GetCurrentDisplayStickers();
+        _animationTarget = stickers.ToCharArray();
+        _animationStartedAt = DateTime.UtcNow;
+        _animationProgress = 0;
+        _animationTarget.CopyTo(_stickers, 0);
+        _animationTimer.Start();
+        Invalidate();
     }
 
     /// <summary>Moves the initial yaw/pitch view angles into the orientation quaternion.</summary>
@@ -424,7 +455,7 @@ public sealed class Cube3DView : Control
     private ModelSticker ApplyTurnAnimation(ModelSticker sticker)
     {
         if (_turnMove is null || _turnProgress >= 1 ||
-            (!_turnMove.Value.IsWholeCube && !IsInTurningLayer(sticker.Center, _turnMove.Value.Face)))
+            (!_turnMove.Value.IsWholeCube && !IsInTurningLayer(sticker.Center, _turnMove.Value.Face, _turnMove.Value.LayerThreshold)))
         {
             return sticker;
         }
@@ -575,10 +606,9 @@ public sealed class Cube3DView : Control
         }
 
         var move = _queuedMoves.Dequeue();
-        var start = State;
-        var target = start.Apply(move);
-        _turnStart = start.Stickers.ToCharArray();
-        _turnTarget = target.Stickers.ToCharArray();
+        var start = StickerState;
+        _turnStart = start.ToCharArray();
+        _turnTarget = move.Apply(start).ToCharArray();
         _turnMove = move;
         _turnStartedAt = DateTime.UtcNow;
         _turnProgress = 0;
@@ -673,9 +703,8 @@ public sealed class Cube3DView : Control
             : 1 - Math.Pow(-2 * value + 2, 3) / 2;
     }
 
-    private static bool IsInTurningLayer(Vec3 center, CubeFace face)
+    private static bool IsInTurningLayer(Vec3 center, CubeFace face, float layerThreshold)
     {
-        const float layerThreshold = 0.5f;
         return face switch
         {
             CubeFace.U => center.Y > layerThreshold,
@@ -688,7 +717,7 @@ public sealed class Cube3DView : Control
         };
     }
 
-    private static float GetTurnAngle(CubeMove move)
+    private static float GetTurnAngle(ViewTurn move)
     {
         var direction = move.Face switch
         {
@@ -746,6 +775,20 @@ public sealed class Cube3DView : Control
     }
 
     private readonly record struct Vec3(float X, float Y, float Z);
+
+    /// <summary>
+    /// A turn to animate: which face side, how far, which stickers move (those whose center lies beyond
+    /// <see cref="LayerThreshold"/> on that side) and how it changes the sticker string.
+    /// </summary>
+    private readonly record struct ViewTurn(CubeFace Face, int Turns, bool IsWholeCube, float LayerThreshold, Func<string, string> Apply)
+    {
+        // Layer boundaries for half size 1.5: 3x3 at 0.5; 4x4 outer layer at 0.75, two layers (wide) at 0.
+        public static ViewTurn From3x3(CubeMove move) =>
+            new(move.Face, move.Turns, move.IsWholeCube, 0.5f, stickers => new CubeState(stickers).Apply(move).Stickers);
+
+        public static ViewTurn From4x4(Cube4Move move) =>
+            new(move.Face, move.Turns, false, move.Wide ? 0f : 0.75f, stickers => new Cube4State(stickers).Apply(move).Stickers);
+    }
     private sealed record ModelSticker(int Index, Vec3 Normal, Vec3[] Corners, Vec3 Center);
     private sealed record DrawSticker(int Index, PointF[] ScreenCorners, float Depth, float Brightness);
 }
