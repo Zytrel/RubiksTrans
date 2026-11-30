@@ -17,6 +17,8 @@ public partial class Form1 : Form
     private readonly FlatButton _cancelButton = new();
     private readonly List<ColorSwatch> _swatches = [];
     private readonly List<(SolverResult Result, int Step)> _solutionHistory = [];
+    private readonly List<(Cube4Run Run, int Step)> _solution4History = [];
+    private Cube4Run? _preview4Run;
     private TableLayoutPanel _root = null!;
     private Card _toolbarCard = null!;
     private FlowLayoutPanel _toolbarFlow = null!;
@@ -41,6 +43,14 @@ public partial class Form1 : Form
         ('O', "Orange", Color.FromArgb(239, 125, 38)),
         ('B', "Blue", Color.FromArgb(58, 115, 204))
     ];
+
+    /// <summary>A 4x4 solution with the state before each move (States[0] = start, States[^1] = target).</summary>
+    private sealed record Cube4Run(IReadOnlyList<Cube4State> States, IReadOnlyList<Cube4Move> Moves);
+
+    /// <summary>Seconds a 4x4 solve keeps looking for shorter solutions after the first one.</summary>
+    private const int Cube4ImproveSeconds = 2;
+    private const int Cube4ScrambleLength = 40;
+    private const int MaxAnimated4x4Turns = 4;
 
     private sealed record StepItem(int Run, int Index, string? Move)
     {
@@ -560,13 +570,9 @@ public partial class Form1 : Form
 
     private void RandomizeStart(CubeEditor? editor = null, string label = "Scramble")
     {
-        if (CurrentCubeSize != 3)
+        if (CurrentCubeSize == 4)
         {
-            MessageBox.Show(
-                "Scrambles are currently implemented for 3x3 mode only. The 4x4 mode is available as an editable playground.",
-                "4x4 playground",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+            Randomize4x4(editor ?? _startEditor, label);
             return;
         }
 
@@ -595,6 +601,24 @@ public partial class Form1 : Form
 
         (editor ?? _startEditor).SetState(state);
         _solutionBox.AppendText($"{Environment.NewLine}{label}:{Environment.NewLine}{string.Join(' ', moves)}{Environment.NewLine}");
+        AppendLog($"{label} set: {string.Join(' ', moves)}");
+    }
+
+    /// <summary>A random 4x4 scramble of 40 moves (outer and wide), never the same face and width twice in a row.</summary>
+    private void Randomize4x4(CubeEditor editor, string label)
+    {
+        var moves = new List<Cube4Move>(Cube4ScrambleLength);
+        var previousKind = -1;
+        while (moves.Count < Cube4ScrambleLength)
+        {
+            var move = Cube4Move.All[Random.Shared.Next(Cube4Move.Count)];
+            if (move.Kind == previousKind) continue;
+            moves.Add(move);
+            previousKind = move.Kind;
+        }
+
+        editor.SetStickerState(Cube4State.Solved.Apply(moves).Stickers, 4);
+        _solutionBox.AppendText($"{Environment.NewLine}{Environment.NewLine}{label} (4x4, {moves.Count} moves):{Environment.NewLine}{string.Join(' ', moves)}{Environment.NewLine}");
         AppendLog($"{label} set: {string.Join(' ', moves)}");
     }
 
@@ -729,13 +753,9 @@ public partial class Form1 : Form
             return;
         }
 
-        if (CurrentCubeSize != 3)
+        if (CurrentCubeSize == 4)
         {
-            MessageBox.Show(
-                "The shortest-path solver is currently implemented for 3x3 cubes only. 4x4 mode is available for editing and visual experimentation; a parity-aware 4x4 reduction solver would be a separate next step.",
-                "4x4 solver not implemented",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+            await Solve4x4Async();
             return;
         }
 
@@ -783,6 +803,154 @@ public partial class Form1 : Form
         }
     }
 
+    /// <summary>
+    /// 4x4 reduction solve on a background task. The first solution appears as soon as it is found; shorter ones
+    /// found within the improvement window are added as further runs.
+    /// </summary>
+    private async Task Solve4x4Async()
+    {
+        var start = new Cube4State(_startEditor.StickerState);
+        var target = new Cube4State(_targetEditor.StickerState);
+        using var solveCancellation = new CancellationTokenSource();
+        _solveCancellation = solveCancellation;
+        _solveButton.Enabled = false;
+        _solveButton.Text = "Searching…";
+        _cancelButton.Enabled = true;
+        _statusBar.Busy = true;
+        _solutionBox.Clear();
+        ClearSolutionSteps();
+        _logBox.Clear();
+
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var mixed = !target.HasUniformCenters();
+        AppendLog("4x4 search started: reduction (centers, edge pairing, parity) and a 3x3 finish.");
+        if (mixed)
+        {
+            const string note = "The target has mixed center colors. Same-colored centers cannot be told apart, so the solution " +
+                                "goes via the solved cube and is about twice as long as a normal 4x4 solution.";
+            AppendLog(note);
+            _solutionBox.AppendText(note + Environment.NewLine);
+        }
+
+        if (!Cube4ReductionSolver.TablesReady)
+            Set4x4Status("Preparing 4x4 pruning tables (the first run builds them, about 45 s)…", timer);
+        else
+            Set4x4Status("Searching…", timer);
+
+        var best = int.MaxValue;
+        void Improved(IReadOnlyList<Cube4Move> moves)
+        {
+            // Only show verified, strictly shorter solutions; the final result is added again only if it differs.
+            if (moves.Count >= best || start.Apply(moves) != target) return;
+            best = moves.Count;
+            var count = moves.Count;
+            RunOnUi(() =>
+            {
+                ShowCube4Solution(start, moves, $"Found a {count}-move solution, still looking for a shorter one…");
+                Set4x4Status($"{count} moves so far, improving…", timer);
+            });
+        }
+
+        void Log(string line)
+        {
+            AppendLog(line);
+            if (line.Contains("building", StringComparison.OrdinalIgnoreCase) || line.Contains("table", StringComparison.OrdinalIgnoreCase))
+                RunOnUi(() => Set4x4Status(line, timer));
+        }
+
+        try
+        {
+            var result = await Task.Run(() => new Cube4ReductionSolver().Solve(
+                start, target, TimeSpan.FromSeconds(Cube4ImproveSeconds), Log, solveCancellation.Token, Improved));
+            if (!result.Found)
+            {
+                _solutionBox.AppendText($"{Environment.NewLine}{result.Message}{Environment.NewLine}");
+                Set4x4Status(result.Message, timer);
+            }
+            else
+            {
+                if (result.Moves.Count < best) ShowCube4Solution(start, result.Moves, result.Message);
+                else _solutionBox.AppendText($"{Environment.NewLine}{result.Message}{Environment.NewLine}");
+                Set4x4Status($"Done: {result.Moves.Count} moves", timer);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException)
+        {
+            _solutionBox.AppendText($"{Environment.NewLine}{ex.Message}{Environment.NewLine}");
+            Set4x4Status(ex.Message, timer);
+        }
+        finally
+        {
+            if (ReferenceEquals(_solveCancellation, solveCancellation))
+            {
+                _solveCancellation = null;
+            }
+
+            _solveButton.Text = "Find shortest path";
+            _solveButton.Enabled = true;
+            _cancelButton.Enabled = false;
+            _statusBar.Busy = false;
+        }
+    }
+
+    private void Set4x4Status(string message, System.Diagnostics.Stopwatch timer)
+    {
+        if (IsDisposed || Disposing) return;
+        _statusBar.Text = $"4x4 · {message.TrimEnd('.', ' ')}    ·    {timer.Elapsed.TotalSeconds:N1}s";
+    }
+
+    private void ShowCube4Solution(Cube4State start, IReadOnlyList<Cube4Move> moves, string message)
+    {
+        var notation = moves.Count == 0 ? "(no moves)" : string.Join(' ', moves);
+        var separator = _solutionBox.TextLength == 0 ? "" : Environment.NewLine + new string('─', 32) + Environment.NewLine;
+        _solutionBox.AppendText(
+            $"{separator}[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}{Environment.NewLine}" +
+            $"  {notation}{Environment.NewLine}{Environment.NewLine}" +
+            $"Moves     {moves.Count} (outer block turn metric){Environment.NewLine}");
+
+        var states = new List<Cube4State> { start };
+        foreach (var move in moves) states.Add(states[^1].Apply(move));
+        var run = new Cube4Run(states, moves);
+        _lastNotation = moves.Count == 0 ? null : notation;
+        _copyButton.Enabled = _lastNotation is not null;
+
+        _solutionStepsList.BeginUpdate();
+        var firstIndex = _solutionStepsList.Items.Count;
+        var number = ++_solutionRunCount;
+        for (var i = 0; i < states.Count; i++)
+        {
+            _solution4History.Add((run, i));
+            _solutionStepsList.Items.Add(new StepItem(number, i, i == 0 ? null : moves[i - 1].ToString()));
+        }
+
+        _solutionStepsList.EndUpdate();
+        _solutionStepsList.SelectedIndex = firstIndex;
+    }
+
+    private void Preview4x4Step(int index)
+    {
+        if (index < 0 || index >= _solution4History.Count) return;
+        var (run, step) = _solution4History[index];
+        // Long jumps cross-fade: a 4x4 solution has ~60 moves and turning through them all would take half a minute.
+        if (!ReferenceEquals(_preview4Run, run) || _previewStepIndex < 0 || step == _previewStepIndex ||
+            Math.Abs(step - _previewStepIndex) > MaxAnimated4x4Turns)
+        {
+            _startEditor.AnimateToStickers(run.States[step].Stickers);
+        }
+        else
+        {
+            var moves = new List<Cube4Move>();
+            if (_previewStepIndex < step)
+                for (var i = _previewStepIndex; i < step; i++) moves.Add(run.Moves[i]);
+            else
+                for (var i = _previewStepIndex - 1; i >= step; i--) moves.Add(run.Moves[i].Inverse());
+            _startEditor.AnimateMoves(run.States[_previewStepIndex], moves);
+        }
+
+        _preview4Run = run;
+        _previewStepIndex = step;
+    }
+
     private void CancelSolve()
     {
         var cancellation = _solveCancellation;
@@ -809,7 +977,7 @@ public partial class Form1 : Form
         }
 
         var valid = editor.Dimension == 3 ? editor.State.IsValidSolverInput3x3(out var reason)
-            : CubeState.HasValid4x4Centers(editor.StickerState, out reason);
+            : new Cube4State(editor.StickerState).IsValid(out reason);
         if (!valid)
         {
             MessageBox.Show(
@@ -827,7 +995,7 @@ public partial class Form1 : Form
 
     private void UpdateModeHint()
     {
-        _modeHint.Text = CurrentCubeSize == 3 ? "Solver enabled" : "Editable playground · no solver";
+        _modeHint.Text = CurrentCubeSize == 3 ? "Solver enabled" : "4x4 reduction solver · outer block turns";
     }
 
     private void SetCubeSize(int size)
@@ -839,10 +1007,13 @@ public partial class Form1 : Form
         ClearSolutionSteps();
         _solutionBox.Text = size == 3
             ? "3x3 mode: shortest-path solver enabled."
-            : "4x4 mode: editable playground enabled. Shortest-path solving/parity reduction is not implemented yet.";
+            : "4x4 mode: reduction solver (centers, edge pairing and parity, then a 3x3 finish), about 55-60 moves " +
+              $"in outer block turn metric (Rw = two layers). It searches {Cube4ImproveSeconds} s more for a shorter solution after the first one. " +
+              "Max depth and quick max moves apply to 3x3 only." + Environment.NewLine +
+              "The first 4x4 solve builds the pruning tables (about 45 s), later solves take about a second.";
         _logBox.Clear();
         UpdateModeHint();
-        Text = $"RubiksTrans - {size}x{size} Rubik's Cube";
+        Text = $"RubiksTrans - {size}x{size} Rubik's Cube Solver";
     }
 
     private void CopyTargetToStart()
@@ -901,6 +1072,12 @@ public partial class Form1 : Form
     private void PreviewSolutionStep()
     {
         var index = _solutionStepsList.SelectedIndex;
+        if (_solution4History.Count > 0)
+        {
+            Preview4x4Step(index);
+            return;
+        }
+
         if (index < 0 || index >= _solutionHistory.Count)
         {
             return;
@@ -932,6 +1109,8 @@ public partial class Form1 : Form
     {
         _solutionStepsList.Items.Clear();
         _solutionHistory.Clear();
+        _solution4History.Clear();
+        _preview4Run = null;
         _previewResult = null;
         _solutionRunCount = 0;
         _previewStepIndex = -1;

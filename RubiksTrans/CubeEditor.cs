@@ -96,4 +96,14 @@ public sealed class CubeEditor : UserControl
     {
         _cubeView.AnimateMoves(start, moves);
     }
+
+    public void AnimateMoves(Cube4State start, IReadOnlyList<Cube4Move> moves)
+    {
+        _cubeView.AnimateMoves(start, moves);
+    }
+
+    public void AnimateToStickers(string stickers)
+    {
+        _cubeView.AnimateToStickers(stickers);
+    }
 }

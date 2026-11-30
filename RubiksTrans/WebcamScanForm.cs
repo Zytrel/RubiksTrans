@@ -358,8 +358,8 @@ internal sealed class WebcamScanForm : Form
             reason = $"Expected {_stickers.Length} of each color. Found " + string.Join(", ", counts.Select(c => $"{c.Name} {c.Count}")) + ".";
         else if (_dimension == 3 && !new CubeState(stickers).IsValidSolverInput3x3(out var invalidReason))
             reason = invalidReason;
-        else if (_dimension == 4)
-            CubeState.HasValid4x4Centers(stickers, out reason);
+        else if (_dimension == 4 && !new Cube4State(stickers).IsValid(out var invalid4Reason))
+            reason = invalid4Reason;
         if (reason.Length > 0)
         {
             MessageBox.Show(this, reason + "\nReview the face orientations and sticker colors.", "Review scan", MessageBoxButtons.OK, MessageBoxIcon.Information);
