@@ -45,12 +45,16 @@ public sealed class Cube3DView : Control
     private bool _movedDuringDrag;
     private bool _isEditable = true;
     private int _size = 3;
-    private float _yaw = -0.55f;
-    private float _pitch = -0.42f;
+    private const float DefaultYaw = -0.55f;
+    private const float DefaultPitch = -0.42f;
+    private float _yaw = DefaultYaw;
+    private float _pitch = DefaultPitch;
     private float _zoom = 1.0f;
     private readonly System.Windows.Forms.Timer _viewTimer = new() { Interval = 16 };
     private Quaternion _scanOrientation = Quaternion.Identity, _viewStart, _viewTarget;
     private long _viewStarted;
+    private bool _animateZoom;
+    private float _zoomStart, _zoomTarget;
     private char _selectedColor = 'W';
 
     public Cube3DView()
@@ -66,6 +70,7 @@ public sealed class Cube3DView : Control
             double t = Math.Clamp((Environment.TickCount64 - _viewStarted) / 520.0, 0, 1);
             float amount = (float)EaseInOutCubic(t);
             _scanOrientation = Quaternion.Slerp(_viewStart, _viewTarget, amount);
+            if (_animateZoom) _zoom = _zoomStart + ((_zoomTarget - _zoomStart) * amount);
             if (t >= 1) _viewTimer.Stop();
             Invalidate();
         };
@@ -79,6 +84,24 @@ public sealed class Cube3DView : Control
         _viewStart = _scanOrientation = Quaternion.CreateFromRotationMatrix(current);
         _viewTarget = Quaternion.CreateFromRotationMatrix(Matrix4x4.CreateFromQuaternion(pose.Orientation()) * oblique);
         _yaw = _pitch = 0;
+        _animateZoom = false;
+        _viewStarted = Environment.TickCount64;
+        _viewTimer.Start();
+    }
+
+    /// <summary>Smoothly returns the camera rotation and zoom to the default view. The cube state is untouched.</summary>
+    public void ResetView()
+    {
+        var current = Matrix4x4.CreateFromQuaternion(_scanOrientation) *
+            Matrix4x4.CreateRotationY(_yaw) * Matrix4x4.CreateRotationX(_pitch);
+        _viewStart = _scanOrientation = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(current));
+        _yaw = _pitch = 0;
+        // The default angles live in the target quaternion, so the slerp ends exactly on the default view.
+        _viewTarget = Quaternion.CreateFromRotationMatrix(
+            Matrix4x4.CreateRotationY(DefaultYaw) * Matrix4x4.CreateRotationX(DefaultPitch));
+        _zoomStart = _zoom;
+        _zoomTarget = 1.0f;
+        _animateZoom = true;
         _viewStarted = Environment.TickCount64;
         _viewTimer.Start();
     }

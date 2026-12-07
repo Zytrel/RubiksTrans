@@ -280,18 +280,20 @@ public partial class Form1 : Form
         editors.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
 
         // Both cube cards share the same action set in the same order:
-        // Webcam scan · Scramble · Copy other · Reset. The scramble length stepper stays in the controls bar.
+        // Webcam scan · Scramble · Copy other · Reset · Reset view. The scramble length stepper stays in the controls bar.
         var startCard = CreateEditorCard("Start configuration", _startEditor);
         startCard.AddActions(
             CreateCubeAction("Scramble", () => RandomizeStart()),
             CreateCubeAction("Copy target", CopyTargetToStart),
-            CreateCubeAction("Reset", () => _startEditor.SetSolved()));
+            CreateCubeAction("Reset", () => _startEditor.SetSolved()),
+            CreateCubeAction("Reset view", () => _startEditor.ResetView()));
 
         var targetCard = CreateEditorCard("Target configuration", _targetEditor);
         targetCard.AddActions(
             CreateCubeAction("Scramble", () => RandomizeStart(_targetEditor, "Target scramble")),
             CreateCubeAction("Copy start", CopyStartToTarget),
-            CreateCubeAction("Reset", () => _targetEditor.SetSolved()));
+            CreateCubeAction("Reset", () => _targetEditor.SetSolved()),
+            CreateCubeAction("Reset view", () => _targetEditor.ResetView()));
 
         editors.Controls.Add(startCard, 0, 0);
         editors.Controls.Add(new FlowArrow { Dock = DockStyle.Fill }, 1, 0);

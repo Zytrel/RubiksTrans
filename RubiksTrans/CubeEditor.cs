@@ -74,6 +74,11 @@ public sealed class CubeEditor : UserControl
         _cubeView.SetStickerState(Cube3DView.CreateSolvedStickers(Dimension), Dimension);
     }
 
+    public void ResetView()
+    {
+        _cubeView.ResetView();
+    }
+
     public void SetStickerState(string state, int dimension)
     {
         _cubeView.SetStickerState(state, dimension);
