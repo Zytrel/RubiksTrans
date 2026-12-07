@@ -6,7 +6,7 @@
   #define AppVersion "1.0.0-Alpha1"
 #endif
 #ifndef ReleaseName
-  #define ReleaseName "1.0.0-Alpha1-Release"
+  #define ReleaseName "v1.0.0-Alpha1-Release"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\build-check\release\publish"

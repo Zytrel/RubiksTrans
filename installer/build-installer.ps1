@@ -4,7 +4,7 @@
 # Output: build-check\release\RubiksTrans-Setup-<ReleaseName>.exe (build-check is gitignored).
 param(
     [string]$Version = "1.0.0-Alpha1",
-    [string]$ReleaseName = "1.0.0-Alpha1-Release"
+    [string]$ReleaseName = "v1.0.0-Alpha1-Release"
 )
 
 $ErrorActionPreference = "Stop"
