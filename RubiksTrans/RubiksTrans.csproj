@@ -7,6 +7,12 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Version>1.0.0-Alpha1</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <Product>RubiksTrans</Product>
+    <Company>Zytrel</Company>
+    <Copyright>Copyright © 2026 Zytrel</Copyright>
   </PropertyGroup>
 
 </Project>
