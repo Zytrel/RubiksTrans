@@ -1,53 +1,94 @@
 # RubiksTrans
 
-WinForms project for Visual Studio that solves a 3x3 Rubik's Cube between freely editable start and target configurations. It also includes an editable 4x4 visual playground.
+**Find the shortest path between any two Rubik's Cube configurations, on 3x3 and 4x4.**
 
-## Start
+RubiksTrans is a Windows desktop app (C# / .NET 9 / WinForms) that takes a start cube and a target cube, both freely editable in 3D, and computes the moves that turn one into the other. Paint stickers by hand, scramble, or scan a real cube with your webcam, then step through the solution with animated turns.
 
-Open `RubiksTrans.sln` in Visual Studio or start it from the terminal:
+![RubiksTrans solving a 3x3 cube optimally](docs/screenshots/3x3-optimal.png)
+
+## Features
+
+- **Any start, any target.** The target does not have to be the solved cube. Both sides are editable 3D cubes with drag-to-rotate, wheel zoom and click-to-paint.
+- **3x3 solver**
+  - Fast first answer from a Kociemba-style two-phase solver (phase 1 to the `G1` subgroup, phase 2 with the reduced move set, both IDA* with pruning tables).
+  - Exact refinement afterwards: bidirectional BFS up to depth 7, memory-bounded IDA* beyond that, up to 20 moves. When it finishes, the app tells you the solution is proven optimal.
+  - Physically reachable center changes are handled with real whole-cube rotations (`x`, `y`, `z`).
+- **4x4 reduction solver** in the outer block turn metric: centers, wing orbits and OLL parity, edge pairing without PLL parity, then the resulting pseudo-3x3 is solved by the 3x3 two-phase solver. Typical solves take a few seconds, and the app keeps improving the result for a short time after the first answer.
+- **Animated step-through.** Click any step in the solution list to animate the start cube through the actual face, slice and wide turns to that point.
+- **Webcam scan** of a real cube, face by face, with auto-capture, a live 3D preview of what has been captured, and per-sticker correction. Frames are processed locally.
+- **Validation before searching.** Impossible configurations (wrong color counts, flipped edges, twisted corners, invalid center layouts) are reported instead of searched.
+- **Friendly to your PC.** The app runs at idle CPU priority, so long searches only use CPU time other programs leave free, while the window stays responsive. Pruning tables are cached under `%LOCALAPPDATA%\RubiksTrans` after the first build.
+
+## Screenshots
+
+| 4x4 reduction solution | 4x4 wide turn mid-animation |
+| --- | --- |
+| ![4x4 solution](docs/screenshots/4x4-solution.png) | ![4x4 animation](docs/screenshots/4x4-animation.png) |
+
+## Requirements
+
+- Windows 10 version 2004 or later (the webcam scan uses Windows media capture APIs)
+- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0) to build
+- Optional: Visual Studio 2022 with the .NET desktop workload
+
+## Build and run
+
+Open `RubiksTrans.sln` in Visual Studio and start the `RubiksTrans` project, or use the command line:
 
 ```powershell
-dotnet run --project .\RubiksTrans\RubiksTrans.csproj
+dotnet run --project .\RubiksTrans\RubiksTrans.csproj -c Release
 ```
+
+A Release build is recommended: the solvers are noticeably faster than in Debug.
 
 ## Usage
 
-- Choose `3x3` or `4x4` from the cube selector.
-- Edit the start configuration on the left and the target configuration on the right.
-- Choose `Webcam scan…` in either cube view. The cube in the corner of the live image shows the stickers captured so far and repeats the turn until you capture the selected face. The 3D scan preview turns to the selected face. If your camera driver already mirrors its output, select `Camera feed already mirrored` to correct the orientation of incoming and previously captured faces. Green outlines mark recognized stickers. In auto-capture, a blue outline marks a locked color. It stays locked while you bring the remaining stickers into view. Align the stickers with the grid and choose `Capture face`, or enable `Auto-capture` and hold the face steady. Auto-capture locks each sticker after five confident, matching readings spanning at least half a second and can capture a clear face after half a second. Brief glare or a missed frame is tolerated. The captured grid matches the camera image at capture time, including mirroring and face orientation. Click a cell to correct that sticker on the 3D model. Unscanned faces are gray. Auto-capture advances to the next missing face. The correction grid keeps the last capture until the next one arrives. Opening its color menu pauses auto-capture while you edit. In manual mode, choose `Next face` after capturing. Select any captured face to correct its stickers. Choose `Apply configuration` after reviewing all six faces. Frames are processed locally. The app targets Windows 10 version 2004 or later.
-- Select a sticker color directly via the color buttons and click a visible sticker to paint it.
-- The solver accepts physically reachable changes in center orientation. It first aligns the centers using real whole-cube rotations (`x`, `y`, `z`), then searches for face turns. Every returned step is replayed against all 54 target stickers; no center colors are ignored or repainted. Rotations count toward the move limit. Invalid painted center arrangements, edge flips and corner twists are reported before searching.
-- Drag a cube to rotate it and use the mouse wheel to zoom.
-- By default, start and target are both the solved cube.
-- `Scramble` creates a legal start configuration by applying a random scramble to the solved cube.
-- `Find shortest path` first runs a fast solver pipeline. If it finds a valid solution, that solution is shown immediately.
-- `Quick max moves` controls the maximum number of moves the fast two-phase and heuristic passes may use for the first solution.
-- For solved 3x3 targets, RubiksTrans also tries a Kociemba-style two-phase reduction pass before falling back to the older beam search.
-- Very short solves are checked by a small exact precheck before the two-phase pass, so easy scrambles are not delayed by the fast-solver setup.
-- After the quick pass, exact search looks only for solutions shorter than the result already found, within `Max depth`. Searches through depth 7 use bidirectional BFS; deeper searches use memory-bounded IDA* with shared pruning tables.
-- Results are shown in standard notation such as `R U F2`.
-- Click a solution step to animate the start cube through the actual face turns to that intermediate state.
-- Each new solve clears the solution text and move-step list. Results found during that run remain available as numbered groups, including while exact refinement continues.
-- Progress, visited states, search depths, and found intermediate states appear in the log.
+1. Pick `3x3` or `4x4` in the top right.
+2. Set up the **start** configuration on the left and the **target** on the right. Choose a paint color and click stickers, use `Scramble`, `Copy target` / `Copy start`, or `Webcam scan…`.
+3. Click **Find shortest path**. The first solution appears quickly; for 3x3, exact search then looks for shorter ones within `Max depth`. `Quick max moves` limits the fast first pass.
+4. Click a step in the solution list to animate the cube to that state. `Copy moves` copies the solution in standard notation such as `R U F2` or `Rw2 Uw'`.
 
-## Solver Note
+Every solution of a run stays in the list as a numbered group, and the progress log shows search depths, visited states and intermediate results.
 
-The exact solver searches for the shortest face-turn path within the configured maximum depth, up to 20 moves. Deep IDA* search combines admissible orientation/slice, corner-permutation and two six-edge pattern bounds. It reuses roughly 50 MiB of permutation tables across solves, with a search path whose size grows only with depth. The first deep search builds these tables with progress and cancellation support. Difficult optimal proofs can still take substantial time, but the deep search no longer stores an exponentially growing frontier of full sticker states. Arbitrary targets are transformed into a relative cubie state and every returned solution is replayed against the original target.
+### Webcam scan
 
-For different center orientations, physical rotation alignment precedes the face-turn search. The face-turn portion can be searched exactly, but global optimality over all possible interleavings of cube rotations and face turns is not established.
+Choose `Webcam scan…` on either cube. Hold each face up to the camera, aligned with the grid, and choose `Capture face`, or enable `Auto-capture` and hold the face steady. The small cube in the corner shows which face to show next and how to turn the cube to get there. Click a cell in the correction grid to fix a misread sticker, then choose `Apply configuration` once all faces are captured. If your camera driver already mirrors its image, tick `Camera feed already mirrored`.
 
-The 4x4 mode is currently an editable visual playground. A parity-aware 4x4 solver would require a separate reduction/phase solver and is intentionally not faked by this project.
+## How the solvers work
 
-The quick solver is heuristic and not guaranteed to find a solution for every hand-edited configuration. For solved 3x3 targets, the fast path starts with a Kociemba-style two-phase reduction: phase 1 reduces toward the `G1` subgroup and phase 2 solves with the reduced move set. Phase 2 uses IDA* with compact corner/slice and edge/slice permutation pruning tables, rather than a breadth-first search over full sticker states. Its tables are shared across solves in the process, and both table construction and search report progress and support cancellation. Phase 2 can use up to 18 moves, always within the total `Quick max moves` limit. Solutions are derived from the input state and checked by replaying every returned move.
+**3x3.** For a solved target, the quick pass starts with a small exact precheck for very short solves, then the two-phase reduction. Phase 1 uses cached orientation/slice tables; phase 2 uses IDA* over corner/slice and edge/slice permutation tables, up to 18 moves within the `Quick max moves` limit. A beam search remains as a fallback for hand-edited targets. Exact search then only looks for solutions shorter than the best one found: bidirectional BFS through depth 7, and IDA* with admissible orientation/slice, corner-permutation and two six-edge pattern bounds beyond that (about 50 MiB of shared tables). Arbitrary targets are transformed into a relative cubie state, and every returned solution is replayed against all 54 target stickers.
 
-The phase-1 pruning tables are cached under the user's local app data after the first build. Phase-2 candidates are derived directly from cubie permutations instead of repeatedly allocating and decoding sticker strings. Shorter phase-1 prefixes are not retried at larger IDA* bounds. The current implementation keeps the reduction self-contained so the same boundary can later feed a 4x4 reduction path. Both exact search modes use conservative move pruning. Consecutive turns of the same face are not expanded because they can always be combined into a shorter or equivalent single face turn. Adjacent turns on opposite faces of the same axis are expanded in one canonical order because those moves commute, avoiding duplicate branches such as `D U` versus `U D`.
+When the centers of start and target differ in orientation, whole-cube rotations align them first; rotations count toward the move limit. The face-turn part can be proven optimal, global optimality across all interleavings of rotations and face turns is not claimed.
 
-Run the solver regression checks with:
+**4x4.** A four-phase reduction solver. Phase 1 puts the L/R centers on L/R. Phase 2 puts the U/D centers on U/D, separates the wings into their two orbits, removes OLL parity and leaves the L/R centers in an arrangement phase 3 can finish. Phase 3 pairs the edges group by group and solves the centers without PLL parity. Phase 4 solves the resulting pseudo-3x3 with the 3x3 solver. Phases 1 and 2 are searched together by combined length, in parallel. The result is short, not optimal.
+
+## Tests and benchmarks
+
+`RubiksSmoke` is a console project with regression checks for the solvers:
 
 ```powershell
 dotnet run --project .\RubiksSmoke\RubiksSmoke.csproj -c Release
 ```
 
-Use `-- --phase2-only` to skip full pipeline checks and phase-1 table initialization.
+| Option | What it does |
+| --- | --- |
+| `-- --phase2-only` | Skip full pipeline checks and phase-1 table initialization |
+| `-- --benchmark` | Timed, replay-verified 15/20-move quick solves and 9/11-move exact solves, with allocations and cold/warm timings |
+| `-- --cube4` | 4x4 reduction solver checks (`--count N`, `--budget-ms N`) |
 
-Use `-- --benchmark` for timed, replay-verified 15/20-move quick solves and 9/11-move exact solves, reporting managed allocations and cold/warm exact-search timings.
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `RubiksTrans/` | The WinForms app: UI, 3D cube view, webcam scan, and all solvers |
+| `RubiksTrans/UI/` | Theme, custom controls, settings |
+| `RubiksSmoke/` | Solver regression checks and benchmarks (links the solver sources) |
+| `docs/screenshots/` | Images used in this README |
+
+## License
+
+Copyright (C) 2026 Zytrel
+
+RubiksTrans is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text of the GNU General Public License v3.0.
